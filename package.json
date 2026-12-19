@@ -1,0 +1,32 @@
+{
+  "name": "mingclip",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Clipboard history from the menu bar: search, pin, paste as plain text.",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "tauri": "tauri",
+    "app": "sh scripts/build-app.sh",
+    "icons": "node scripts/icons.mjs",
+    "test": "cd src-tauri && cargo test",
+    "test:agent": "cd agent && node --no-warnings --test test/*.test.ts",
+    "shots": "vite build && node scripts/panel-shot.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@vitejs/plugin-react": "^6.0.2",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16"
+  }
+}

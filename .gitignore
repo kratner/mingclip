@@ -1,0 +1,41 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Mobile icons that `tauri icon` always writes; MingClip is desktop only.
+src-tauri/icons/android/
+src-tauri/icons/ios/
+
+
+# tsc -b output
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+
+# Last built app, kept outside target/ so cargo clean does not remove it.
+build/
+
+# Rust build output
+src-tauri/target/
+

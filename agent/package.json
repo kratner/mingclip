@@ -1,0 +1,8 @@
+{
+  "name": "mingclip-agent",
+  "private": true,
+  "type": "module",
+  "description": "MingClip's CLI and MCP server (four-ounces-agent kit). Talks to the running app over its local socket.",
+  "scripts": { "test": "node --no-warnings --test test/*.test.ts" },
+  "dependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "zod": "^4.6.7" }
+}

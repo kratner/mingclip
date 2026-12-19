@@ -1,0 +1,696 @@
+// MingClip: clipboard history from the menu bar. Search it, pin favourites, paste as plain text.
+//
+// Rust owns the watcher and the history, so capture keeps going while the panel is hidden; the panel (src/App.tsx)
+// renders what it's given and calls the commands below. The history (history.json) and images (media/) stay in
+// ~/Library/Application Support/live.fourounces.mingclip and never leave the computer. The privacy rules (what is
+// never kept) are in clips.rs. Agents reach the running app through agent.rs.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicIsize, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, Rect, WindowEvent,
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+mod agent;
+mod clips;
+mod hub;
+mod pasteboard;
+
+use clips::{Added, Clip, History, Kind, Settings};
+
+const PANEL: &str = "main";
+const TRAY: &str = "mingclip";
+const HOTKEY: &str = "Ctrl+Alt+V";
+const HOTKEY_LABEL: &str = "⌃⌥V";
+/// How often the clipboard is checked. macOS has no change notification; reading the change count is cheap.
+const POLL: Duration = Duration::from_millis(350);
+const THUMB: u32 = 320;
+
+struct State {
+    hist: Mutex<History>,
+    settings: Mutex<Settings>,
+    /// The change count of MingClip's own last write, so the watcher doesn't take it as a new copy.
+    ours: AtomicIsize,
+    /// Why the last copy wasn't kept (shown in the panel for a moment), and when.
+    last_skip: Mutex<Option<(String, u64)>>,
+    hidden_at: Mutex<Option<Instant>>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// ~/Library/Application Support/live.fourounces.mingclip, and its media/ folder: owner-only (0700), like the files
+/// in them (0600), since a clipboard history can hold anything.
+fn data_dir(app: &AppHandle) -> PathBuf {
+    let d = app.path().app_data_dir().expect("app data dir");
+    let _ = fs::create_dir_all(d.join("media"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for p in [d.clone(), d.join("media")] {
+            let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o700));
+        }
+    }
+    d
+}
+
+fn private(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+fn media_dir(app: &AppHandle) -> PathBuf {
+    data_dir(app).join("media")
+}
+
+/// Writes a file whole or not at all (a crash mid-write can't leave half a history).
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes)?;
+    private(&tmp);
+    fs::rename(tmp, path)
+}
+
+fn load_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save_history(app: &AppHandle) {
+    let st = app.state::<State>();
+    let text = serde_json::to_vec(&*st.hist.lock().unwrap()).unwrap_or_default();
+    if let Err(e) = write_atomic(&data_dir(app).join("history.json"), &text) {
+        eprintln!("MingClip: couldn't save the history: {e}");
+    }
+}
+
+fn save_settings(app: &AppHandle) {
+    let st = app.state::<State>();
+    let text = serde_json::to_vec_pretty(&*st.settings.lock().unwrap()).unwrap_or_default();
+    let _ = write_atomic(&data_dir(app).join("settings.json"), &text);
+}
+
+fn delete_media(app: &AppHandle, gone: &[Clip]) {
+    let dir = media_dir(app);
+    for c in gone {
+        for f in [&c.image, &c.thumb].into_iter().flatten() {
+            let _ = fs::remove_file(dir.join(f));
+        }
+    }
+}
+
+/// Tells the panel the list changed (it fetches a fresh snapshot).
+fn changed(app: &AppHandle) {
+    let _ = app.emit("clips:changed", ());
+}
+
+// ---- Capture ----------------------------------------------------------------------------------------------------
+
+/// An image clip: saves the PNG (converting a TIFF) and a thumbnail for the list.
+fn image_clip(app: &AppHandle, bytes: &[u8], now: u64) -> Option<Clip> {
+    if bytes.len() > clips::MAX_IMAGE_BYTES {
+        return None;
+    }
+    let img = image::load_from_memory(bytes).ok()?;
+    let id = clips::new_id();
+    let dir = media_dir(app);
+    let (name, thumb) = (format!("{id}.png"), format!("{id}.thumb.png"));
+    let is_png = bytes.starts_with(&[0x89, b'P', b'N', b'G']);
+    if is_png {
+        fs::write(dir.join(&name), bytes).ok()?;
+    } else {
+        img.save_with_format(dir.join(&name), image::ImageFormat::Png).ok()?;
+    }
+    let _ = img.thumbnail(THUMB, THUMB).save_with_format(dir.join(&thumb), image::ImageFormat::Png);
+    private(&dir.join(&name));
+    private(&dir.join(&thumb));
+    Some(Clip {
+        id,
+        kind: Kind::Image,
+        text: String::new(),
+        files: vec![],
+        rtf: None,
+        html: None,
+        image: Some(name),
+        thumb: Some(thumb),
+        width: Some(img.width()),
+        height: Some(img.height()),
+        bytes: bytes.len(),
+        hash: clips::fingerprint(Kind::Image, bytes),
+        source: None,
+        source_name: None,
+        created: now,
+        used: now,
+        pinned: false,
+        count: 1,
+    })
+}
+
+fn capture(app: &AppHandle, snap: pasteboard::Snapshot) {
+    let st = app.state::<State>();
+    let settings = st.settings.lock().unwrap().clone();
+    let now = now_ms();
+    let source_id = snap.source.as_ref().map(|s| s.0.as_str());
+    if let Some(reason) = clips::skip_reason(&snap.types, source_id, &settings) {
+        // Say so in the panel, but never what it was.
+        *st.last_skip.lock().unwrap() = Some((reason.to_string(), now));
+        changed(app);
+        return;
+    }
+    // Files first (Finder also puts their names as text), then text (a copied paragraph can carry a picture of
+    // itself), then an image.
+    let clip = if !snap.files.is_empty() {
+        clips::files_clip(snap.files, now)
+    } else if let Some(text) = snap.text.filter(|t| !t.trim().is_empty()) {
+        clips::text_clip(text, now).map(|mut c| {
+            c.rtf = snap.rtf.filter(|r| r.len() <= clips::MAX_RICH_BYTES);
+            c.html = snap.html.filter(|h| h.len() <= clips::MAX_RICH_BYTES);
+            c
+        })
+    } else if let Some(bytes) = snap.image {
+        image_clip(app, &bytes, now)
+    } else {
+        None
+    };
+    let Some(mut clip) = clip else { return };
+    if let Some((id, name)) = snap.source {
+        clip.source = Some(id).filter(|s| !s.is_empty());
+        clip.source_name = Some(name).filter(|s| !s.is_empty());
+    }
+    let new_files = if clip.kind == Kind::Image { vec![clip.clone()] } else { vec![] };
+    let gone = {
+        let mut h = st.hist.lock().unwrap();
+        if let Added::Again = h.add(clip) {
+            // the same image again: the old clip's files stay, the new copies go
+            delete_media(app, &new_files);
+        }
+        h.prune(now, &settings)
+    };
+    delete_media(app, &gone);
+    save_history(app);
+    changed(app);
+}
+
+fn start_watcher(app: AppHandle) {
+    std::thread::spawn(move || {
+        // What's on the clipboard at launch is not a new copy.
+        let mut last = pasteboard::change_count();
+        let mut last_prune = Instant::now();
+        loop {
+            std::thread::sleep(POLL);
+            let c = pasteboard::change_count();
+            if c != last {
+                last = c;
+                if c != app.state::<State>().ours.load(Ordering::SeqCst) {
+                    capture(&app, pasteboard::read());
+                }
+            }
+            // time limits apply even when nothing is being copied
+            if last_prune.elapsed() > Duration::from_secs(600) {
+                last_prune = Instant::now();
+                let st = app.state::<State>();
+                let s = st.settings.lock().unwrap().clone();
+                let gone = st.hist.lock().unwrap().prune(now_ms(), &s);
+                if !gone.is_empty() {
+                    delete_media(&app, &gone);
+                    save_history(&app);
+                    changed(&app);
+                }
+            }
+        }
+    });
+}
+
+// ---- Actions (shared by the panel and the agent socket) ----------------------------------------------------------
+
+/// Puts a clip back on the clipboard. `plain` drops a text clip's formatting.
+fn copy_clip(app: &AppHandle, id: &str, plain: bool) -> Result<Clip, String> {
+    let st = app.state::<State>();
+    let clip = st.hist.lock().unwrap().get(id).cloned().ok_or("no clip with that id")?;
+    let count = match clip.kind {
+        Kind::Text if plain => pasteboard::write_text(&clip.text, None, None),
+        Kind::Text => pasteboard::write_text(&clip.text, clip.rtf.as_deref(), clip.html.as_deref()),
+        Kind::Files if plain => pasteboard::write_text(&clip.text, None, None),
+        Kind::Files => {
+            let missing: Vec<&String> = clip.files.iter().filter(|f| !Path::new(f).exists()).collect();
+            if !missing.is_empty() {
+                return Err(format!("{} no longer exists", missing[0]));
+            }
+            pasteboard::write_files(&clip.files)
+        }
+        Kind::Image => {
+            let f = clip.image.as_ref().ok_or("image missing")?;
+            let bytes = fs::read(media_dir(app).join(f)).map_err(|e| format!("image missing: {e}"))?;
+            pasteboard::write_png(&bytes)
+        }
+    };
+    st.ours.store(count, Ordering::SeqCst);
+    st.hist.lock().unwrap().touch(id, now_ms());
+    save_history(app);
+    changed(app);
+    Ok(clip)
+}
+
+/// One clip as agents see it: long text cut to `max` characters (clip.get has the whole thing).
+fn clip_json(app: &AppHandle, c: &Clip, max: usize) -> Value {
+    let truncated = c.text.chars().count() > max;
+    let text: String = if truncated { c.text.chars().take(max).collect() } else { c.text.clone() };
+    json!({
+        "id": c.id, "kind": c.kind, "text": text, "truncated": truncated, "files": c.files,
+        "image": c.image.as_ref().map(|f| media_dir(app).join(f).to_string_lossy().into_owned()),
+        "width": c.width, "height": c.height, "bytes": c.bytes,
+        "source": c.source_name, "copied": c.used, "first_copied": c.created,
+        "pinned": c.pinned, "times_copied": c.count, "formatted": c.rtf.is_some() || c.html.is_some(),
+    })
+}
+
+fn kind_arg(args: &Value) -> Result<Option<Kind>, String> {
+    match args.get("kind").and_then(|k| k.as_str()) {
+        None | Some("") | Some("any") => Ok(None),
+        Some(k) => serde_json::from_value(json!(k)).map(Some).map_err(|_| format!("kind must be text, image or files, not {k}")),
+    }
+}
+
+fn agent_call(app: &AppHandle, cmd: &str, args: &Value) -> Result<Value, String> {
+    let st = app.state::<State>();
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10).clamp(1, 200) as usize;
+    let id = || args.get("id").and_then(|v| v.as_str()).ok_or("id is required".to_string());
+    match cmd {
+        "status" => {
+            let s = st.settings.lock().unwrap().clone();
+            let n = st.hist.lock().unwrap().clips.len();
+            Ok(json!({"version": env!("CARGO_PKG_VERSION"), "clips": n, "paused": s.paused, "settings": s}))
+        }
+        "clips.recent" | "clips.search" => {
+            let q = if cmd == "clips.search" {
+                args.get("query").and_then(|v| v.as_str()).ok_or("query is required")?.to_string()
+            } else {
+                String::new()
+            };
+            let kind = kind_arg(args)?;
+            let pinned_only = args.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+            let h = st.hist.lock().unwrap();
+            let found: Vec<Value> = h
+                .search(&q, kind, usize::MAX)
+                .into_iter()
+                .filter(|c| !pinned_only || c.pinned)
+                .take(limit)
+                .map(|c| clip_json(app, c, 2000))
+                .collect();
+            Ok(json!(found))
+        }
+        "clip.get" => {
+            let h = st.hist.lock().unwrap();
+            let c = h.get(&id()?).ok_or("no clip with that id")?;
+            Ok(clip_json(app, c, usize::MAX))
+        }
+        "clip.pin" => {
+            let pinned = args.get("pinned").and_then(|v| v.as_bool()).unwrap_or(true);
+            let v = {
+                let mut h = st.hist.lock().unwrap();
+                let c = h.set_pinned(&id()?, pinned).ok_or("no clip with that id")?.clone();
+                clip_json(app, &c, 200)
+            };
+            save_history(app);
+            changed(app);
+            Ok(v)
+        }
+        "clip.copy" => {
+            let plain = args.get("plain").and_then(|v| v.as_bool()).unwrap_or(false);
+            let c = copy_clip(app, &id()?, plain)?;
+            Ok(clip_json(app, &c, 200))
+        }
+        _ => Err(format!("unknown command {cmd}")),
+    }
+}
+
+// ---- Panel commands ------------------------------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct Snapshot {
+    clips: Vec<Clip>,
+    settings: Settings,
+    media: String,
+    version: &'static str,
+    hotkey: &'static str,
+    can_paste: bool,
+    /// Why the last copy wasn't kept, if it was in the last 10 seconds.
+    skipped: Option<String>,
+}
+
+#[tauri::command]
+fn snapshot(app: AppHandle) -> Snapshot {
+    let st = app.state::<State>();
+    let skipped = st.last_skip.lock().unwrap().clone().filter(|(_, t)| now_ms().saturating_sub(*t) < 10_000).map(|(r, _)| r);
+    Snapshot {
+        clips: st.hist.lock().unwrap().clips.clone(),
+        settings: st.settings.lock().unwrap().clone(),
+        media: media_dir(&app).to_string_lossy().into_owned(),
+        version: env!("CARGO_PKG_VERSION"),
+        hotkey: HOTKEY_LABEL,
+        can_paste: pasteboard::ax_trusted(),
+        skipped,
+    }
+}
+
+/// Copies the clip and pastes it into the app that was in front: hides MingClip (so that app has focus again) and
+/// types ⌘V. Without Accessibility it only copies; the panel then says to press ⌘V. Returns "pasted" or "copied".
+#[tauri::command]
+async fn paste(app: AppHandle, id: String, plain: bool) -> Result<String, String> {
+    copy_clip(&app, &id, plain)?;
+    hide(&app);
+    #[cfg(target_os = "macos")]
+    let _ = app.hide();
+    if !pasteboard::ax_trusted() {
+        return Ok("copied".into());
+    }
+    std::thread::sleep(Duration::from_millis(180));
+    Ok(if pasteboard::send_paste() { "pasted" } else { "copied" }.into())
+}
+
+#[tauri::command]
+fn copy(app: AppHandle, id: String, plain: bool) -> Result<(), String> {
+    copy_clip(&app, &id, plain).map(|_| ())
+}
+
+#[tauri::command]
+fn pin(app: AppHandle, id: String, pinned: bool) -> Result<(), String> {
+    agent_call(&app, "clip.pin", &json!({"id": id, "pinned": pinned})).map(|_| ())
+}
+
+#[tauri::command]
+fn delete(app: AppHandle, id: String) {
+    let gone = app.state::<State>().hist.lock().unwrap().remove(&id);
+    if let Some(c) = gone {
+        delete_media(&app, &[c]);
+        save_history(&app);
+        changed(&app);
+    }
+}
+
+#[tauri::command]
+fn clear(app: AppHandle, keep_pinned: bool) {
+    let gone = app.state::<State>().hist.lock().unwrap().clear(keep_pinned);
+    delete_media(&app, &gone);
+    save_history(&app);
+    changed(&app);
+}
+
+#[tauri::command]
+fn set_settings(app: AppHandle, settings: Settings) {
+    let st = app.state::<State>();
+    *st.settings.lock().unwrap() = settings.clone();
+    let gone = st.hist.lock().unwrap().prune(now_ms(), &settings);
+    delete_media(&app, &gone);
+    save_settings(&app);
+    save_history(&app);
+    set_paused_menu(&app, settings.paused);
+    changed(&app);
+}
+
+fn set_paused(app: &AppHandle, paused: bool) {
+    let mut s = app.state::<State>().settings.lock().unwrap().clone();
+    s.paused = paused;
+    set_settings(app.clone(), s);
+}
+
+#[tauri::command]
+fn ask_accessibility() -> bool {
+    pasteboard::ax_request()
+}
+
+#[tauri::command]
+fn hide_panel(app: AppHandle) {
+    hide(&app);
+}
+
+// ---- Panel, tray and hub ------------------------------------------------------------------------------------------
+
+/// The Four Ounces hub (kratner/fourounces-hub): while it runs, MingClip's own icon is hidden and the panel opens
+/// under the hub's icon instead.
+static HUB: Mutex<Option<Option<hub::Anchor>>> = Mutex::new(None);
+
+fn hub_rect() -> Option<Rect> {
+    let a = (*HUB.lock().unwrap())??;
+    Some(Rect {
+        position: tauri::Position::Physical(PhysicalPosition::new(a.x as i32, a.y as i32)),
+        size: tauri::Size::Physical(tauri::PhysicalSize::new(a.w as u32, a.h as u32)),
+    })
+}
+
+fn start_hub(app: &AppHandle) {
+    let (a, b) = (app.clone(), app.clone());
+    hub::start(
+        "live.fourounces.mingclip",
+        "MingClip",
+        vec![
+            ("open", format!("Open MingClip    {HOTKEY_LABEL}")),
+            ("pause", "Pause / resume capture".into()),
+            ("about", "About MingClip".into()),
+            ("-", String::new()),
+            ("quit", "Quit MingClip".into()),
+        ],
+        move |on| {
+            *HUB.lock().unwrap() = if on { Some(None) } else { None };
+            let h = a.clone();
+            let _ = a.run_on_main_thread(move || {
+                if let Some(t) = h.tray_by_id(TRAY) {
+                    let _ = t.set_visible(!on);
+                }
+            });
+        },
+        move |cmd| {
+            if let Some(anchor) = cmd.anchor {
+                if let Some(slot) = HUB.lock().unwrap().as_mut() {
+                    *slot = Some(anchor);
+                }
+            }
+            match cmd.action.as_str() {
+                "open" => toggle(&b, hub_rect()),
+                "pause" => {
+                    let p = b.state::<State>().settings.lock().unwrap().paused;
+                    set_paused(&b, !p);
+                }
+                "about" => about(&b, hub_rect()),
+                "quit" => b.exit(0),
+                _ => {}
+            }
+        },
+    );
+}
+
+fn hide(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(PANEL) {
+        let _ = w.hide();
+        *app.state::<State>().hidden_at.lock().unwrap() = Some(Instant::now());
+    }
+}
+
+fn about(app: &AppHandle, rect: Option<Rect>) {
+    let open = app.get_webview_window(PANEL).map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false);
+    if !open {
+        toggle(app, rect);
+    }
+    let _ = app.emit("clips:about", ());
+}
+
+fn show_panel(app: &AppHandle) {
+    let open = app.get_webview_window(PANEL).map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false);
+    if !open {
+        toggle(app, None);
+    }
+}
+
+/// Opens the panel under the menu-bar icon (or the hub's), or shuts it. From the hotkey (no icon rect), it opens
+/// under the icon too, so it's always in the same place.
+fn toggle(app: &AppHandle, rect: Option<Rect>) {
+    let Some(w) = app.get_webview_window(PANEL) else { return };
+    if w.is_visible().unwrap_or(false) {
+        hide(app);
+        return;
+    }
+    // Clicking the icon while the panel is open first blurs (and hides) it; don't reopen on that same click.
+    let just_hidden = app.state::<State>().hidden_at.lock().unwrap().map(|t| t.elapsed() < Duration::from_millis(250));
+    if just_hidden == Some(true) && rect.is_some() {
+        return;
+    }
+    let hub_on = HUB.lock().unwrap().is_some();
+    let rect = rect.or_else(|| if hub_on { hub_rect() } else { app.tray_by_id(TRAY).and_then(|t| t.rect().ok().flatten()) });
+    if let Some(rect) = rect {
+        let scale = w.scale_factor().unwrap_or(1.0);
+        let pos = rect.position.to_physical::<f64>(scale);
+        let size = rect.size.to_physical::<f64>(scale);
+        let (width, height) =
+            w.outer_size().map(|s| (s.width as f64, s.height as f64)).unwrap_or((380.0 * scale, 540.0 * scale));
+        let gap = 4.0 * scale;
+        let mut x = pos.x + size.width / 2.0 - width / 2.0;
+        let mut y = pos.y + size.height + gap;
+        if let Ok(Some(m)) = w.monitor_from_point(pos.x, pos.y) {
+            let area = m.work_area();
+            let (ax, ay) = (area.position.x as f64, area.position.y as f64);
+            let (aw, ah) = (area.size.width as f64, area.size.height as f64);
+            let left = ax + 8.0 * scale;
+            let right = ax + aw - width - 8.0 * scale;
+            x = x.clamp(left, right.max(left));
+            if y + height > ay + ah {
+                y = pos.y - height - gap;
+            }
+            let bottom = ay + ah - height - 8.0 * scale;
+            y = y.clamp(ay, bottom.max(ay));
+        }
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+    } else {
+        let _ = w.center();
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+    let _ = app.emit("clips:shown", ());
+}
+
+fn set_paused_menu(app: &AppHandle, paused: bool) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(item) = h.try_state::<PauseItem>() {
+            let _ = item.0.set_checked(paused);
+        }
+        if let Some(t) = h.tray_by_id(TRAY) {
+            let _ = t.set_tooltip(Some(if paused { "MingClip (paused)" } else { "MingClip" }));
+        }
+    });
+}
+
+struct PauseItem(CheckMenuItem<tauri::Wry>);
+
+fn build_tray(app: &AppHandle, paused: bool) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", format!("Open MingClip    {HOTKEY_LABEL}"), true, None::<&str>)?;
+    let pause = CheckMenuItem::with_id(app, "pause", "Pause capture", true, paused, None::<&str>)?;
+    let about_item = MenuItem::with_id(app, "about", "About MingClip", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit MingClip", true, Some("CmdOrCtrl+Q"))?;
+    let menu = Menu::with_items(
+        app,
+        &[&open, &pause, &PredefinedMenuItem::separator(app)?, &about_item, &PredefinedMenuItem::separator(app)?, &quit],
+    )?;
+    app.manage(PauseItem(pause));
+    let builder = TrayIconBuilder::with_id(TRAY);
+    // macOS draws the template (black + alpha) in the menu bar's own colour; Windows shows the gold glyph as is.
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_templated(tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray-windows.png"))?);
+    builder
+        .tooltip(if paused { "MingClip (paused)" } else { "MingClip" })
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => toggle(app, None),
+            "pause" => {
+                let p = app.state::<State>().settings.lock().unwrap().paused;
+                set_paused(app, !p);
+            }
+            "about" => about(app, None),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = event
+            {
+                toggle(tray.app_handle(), Some(rect));
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_panel(app)))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        toggle(app, None);
+                    }
+                })
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![
+            snapshot, paste, copy, pin, delete, clear, set_settings, ask_accessibility, hide_panel
+        ])
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            let handle = app.handle().clone();
+            let dir = data_dir(&handle);
+            let first_run = !dir.join("settings.json").exists();
+            let settings: Settings = load_json(&dir.join("settings.json"));
+            let mut hist: History = load_json(&dir.join("history.json"));
+            let gone = hist.prune(now_ms(), &settings);
+            let paused = settings.paused;
+            app.manage(State {
+                hist: Mutex::new(hist),
+                settings: Mutex::new(settings),
+                ours: AtomicIsize::new(-1),
+                last_skip: Mutex::new(None),
+                hidden_at: Mutex::new(None),
+            });
+            delete_media(&handle, &gone);
+            if first_run {
+                save_settings(&handle);
+            }
+            build_tray(&handle, paused)?;
+            start_hub(&handle);
+            if let Err(e) = app.global_shortcut().register(HOTKEY) {
+                eprintln!("MingClip: couldn't register {HOTKEY}: {e}");
+            }
+            let h = handle.clone();
+            agent::serve(dir.join("agent.sock"), move |cmd, args| agent_call(&h, cmd, args));
+            start_watcher(handle.clone());
+            if first_run {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    let h2 = h.clone();
+                    let _ = h.run_on_main_thread(move || show_panel(&h2));
+                });
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            WindowEvent::Focused(false) if window.label() == PANEL => hide(window.app_handle()),
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                hide(window.app_handle());
+            }
+            _ => {}
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building MingClip")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                show_panel(_app);
+            }
+            if let tauri::RunEvent::Exit = _event {
+                let _ = fs::remove_file(data_dir(_app).join("agent.sock"));
+            }
+        });
+}
