@@ -4,7 +4,7 @@ Clipboard history from the menu bar. Everything you copy (text, images, files) i
 and label what you reuse, edit it, and paste something from an hour ago, with or without its formatting. A Four Ounces app; free, MIT
 licence.
 
-- **⌃⌥V** opens the panel. Type to search; ↑↓ to choose.
+- **⌃⌥V** opens the panel (change it in Settings → Hotkey). Type to search; ↑↓ to choose.
 - **↵** pastes into the app you were in. **⇧↵** pastes as plain text. **⌘1–9** pastes the first nine.
 - **⌘D** stars a clip: it goes on the **Starred** list (**Tab** switches History ↔ Starred), your list of things
   used often, kept until you unstar it. Drag rows (or **⌥↑↓**) to put the list in your order; ⌘1–9 then paste its

@@ -101,3 +101,10 @@ kbd { font: 11px var(--fo-font-mono); padding: 1px 5px; border: 1px solid var(--
 .btn { margin-left: 6px; padding: 4px 14px; border: 1px solid var(--fo-line); border-radius: var(--fo-radius-pill); background: var(--fo-bg); font-size: 12px; }
 .btn.primary { background: var(--fo-gold); border-color: var(--fo-gold); color: var(--fo-on-gold, #1b1b1b); font-weight: 700; }
 .btn:disabled { opacity: .45; cursor: default; }
+
+/* hotkey recorder */
+.field.hotkey { gap: 8px; justify-content: flex-start; }
+.field.hotkey span { flex: 1; }
+.field.hotkey kbd { font-size: 13px; padding: 2px 8px; min-width: 44px; text-align: center; }
+.field.hotkey kbd.recording { border-color: var(--fo-gold, #c9a227); color: var(--fo-muted); }
+.hint.warn { color: var(--fo-danger, #b91517); }

@@ -14,7 +14,7 @@ type Clip = {
 };
 type Settings = {
   paused: boolean; keep_text_days: number; keep_image_days: number; keep_files_days: number;
-  max_items: number; ignore_apps: string[];
+  max_items: number; ignore_apps: string[]; keep_starred_days: number; hotkey: string;
 };
 type Snapshot = {
   clips: Clip[]; settings: Settings; media: string; version: string; hotkey: string; can_paste: boolean;
@@ -451,17 +451,79 @@ function Editor(p: {
 }
 
 const DAY_CHOICES = [1, 7, 30, 90, 365, 0];
+const DEFAULT_HOTKEY = "Ctrl+Alt+V";
+
+/// The keys a keydown names, as an accelerator the Rust side registers: "Ctrl+Alt+KeyV".
+function accelerator(e: KeyboardEvent): string {
+  const parts: string[] = [];
+  if (e.ctrlKey) parts.push("Ctrl");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+  if (e.metaKey) parts.push("Super");
+  parts.push(e.code);
+  return parts.join("+");
+}
+
+/// Click Change, press the new keys. The current hotkey is off while recording, so pressing it doesn't close the panel.
+function HotkeyField(p: { label: string; current: string; onSave: (accel: string) => Promise<string | null> }) {
+  const [rec, setRec] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => {
+    if (!rec) return;
+    invoke("hotkey_recording", { active: true }).catch(() => {});
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (["Meta", "Control", "Alt", "Shift", "CapsLock", "Fn"].includes(e.key)) return;
+      if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) { setRec(false); setMsg(null); return; }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) { setMsg("Hold ⌃, ⌥ or ⌘ with the key."); return; }
+      const accel = accelerator(e);
+      setRec(false);
+      p.onSave(accel).then(setMsg);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      invoke("hotkey_recording", { active: false }).catch(() => {});
+    };
+  }, [rec]);
+  return (
+    <>
+      <div className="field hotkey">
+        <span>Open MingClip</span>
+        <kbd className={rec ? "recording" : ""}>{rec ? "Press keys…" : p.label}</kbd>
+        <button className="btn" onClick={() => { setMsg(null); setRec(!rec); }}>{rec ? "Cancel" : "Change"}</button>
+        {!rec && p.current !== DEFAULT_HOTKEY &&
+          <button className="link" onClick={() => p.onSave(DEFAULT_HOTKEY).then(setMsg)}>Reset</button>}
+      </div>
+      {(rec || msg) && <p className={"hint" + (msg ? " warn" : "")}>{msg || "Hold ⌃, ⌥ or ⌘ and press a key. Esc cancels."}</p>}
+    </>
+  );
+}
 
 function SettingsView(p: { snap: Snapshot; onBack: () => void; act: (c: string, a: Record<string, unknown>, d?: string) => void }) {
   const [s, setS] = useState<Settings>(p.snap.settings);
   const [apps, setApps] = useState(p.snap.settings.ignore_apps.join("\n"));
   const [confirm, setConfirm] = useState(false);
   const save = (next: Settings) => { setS(next); p.act("set_settings", { settings: next }); };
-  const days = (key: "keep_text_days" | "keep_image_days" | "keep_files_days", label: string) => (
+  // A hotkey macOS won't take isn't saved: say why and keep the old one.
+  const saveHotkey = async (hotkey: string): Promise<string | null> => {
+    try {
+      await invoke("set_settings", { settings: { ...s, hotkey } });
+      setS({ ...s, hotkey });
+      return null;
+    } catch (e) {
+      return String(e);
+    }
+  };
+  type DayKey = "keep_text_days" | "keep_image_days" | "keep_files_days" | "keep_starred_days";
+  const days = (key: DayKey, label: string, forever = "Until the list is full", unused = false) => (
     <label className="field">
       <span>{label}</span>
       <select value={s[key]} onChange={(e) => save({ ...s, [key]: Number(e.target.value) })}>
-        {DAY_CHOICES.map((d) => <option key={d} value={d}>{d === 0 ? "Until the list is full" : d === 1 ? "1 day" : `${d} days`}</option>)}
+        {DAY_CHOICES.map((d) => <option key={d} value={d}>
+          {d === 0 ? forever : (d === 1 ? "1 day" : `${d} days`) + (unused ? " unused" : "")}
+        </option>)}
       </select>
     </label>
   );
@@ -472,6 +534,8 @@ function SettingsView(p: { snap: Snapshot; onBack: () => void; act: (c: string, 
         <input type="checkbox" checked={s.paused} onChange={(e) => save({ ...s, paused: e.target.checked })} />
         Pause capture (nothing new is kept)
       </label>
+      <h2>Hotkey</h2>
+      <HotkeyField label={p.snap.hotkey} current={s.hotkey} onSave={saveHotkey} />
       <h2>Keep</h2>
       {days("keep_text_days", "Text")}
       {days("keep_image_days", "Images")}
@@ -482,7 +546,11 @@ function SettingsView(p: { snap: Snapshot; onBack: () => void; act: (c: string, 
           {[100, 250, 500, 1000, 2000].map((n) => <option key={n} value={n}>{n} clips</option>)}
         </select>
       </label>
-      <p className="hint">Starred clips are kept until you unstar them.</p>
+      {days("keep_starred_days", "Starred", "Until I unstar them", true)}
+      <p className="hint">
+        The list limit counts only unstarred clips. A starred clip's time counts from the last time you pasted or
+        copied it.
+      </p>
       <h2>Never keep copies from</h2>
       <p className="hint">
         Password managers (1Password, Bitwarden, Keychain, Passwords, KeePassXC, LastPass, Dashlane and others) and

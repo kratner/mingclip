@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (2026-12-20)
+
+- **The hotkey is a setting.** Settings → Hotkey → Change, then press the new keys (hold ⌃, ⌥ or ⌘ with a key); Esc
+  cancels, Reset goes back to ⌃⌥V. While recording, the current hotkey is off so pressing it doesn't close the panel.
+  Keys macOS won't take (another app has them) aren't saved, and the panel says why. The menu-bar menu shows the new
+  keys (under the Four Ounces hub, after MingClip restarts).
+- **Starred clips have their own time limit.** Settings → Keep → Starred: until you unstar them (the default, as
+  before) or 1, 7, 30, 90 or 365 days since you last pasted or copied one. The others close up the order.
+
 ## 0.2.1 (2026-12-19)
 
 - **Drag to reorder the Starred list works in the app.** 0.2.0 used HTML drag-and-drop, which starts a native drag

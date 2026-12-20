@@ -29,12 +29,10 @@ mod clips;
 mod hub;
 mod pasteboard;
 
-use clips::{Added, Clip, History, Kind, Settings};
+use clips::{Added, Clip, History, Kind, Settings, hotkey_label};
 
 const PANEL: &str = "main";
 const TRAY: &str = "mingclip";
-const HOTKEY: &str = "Ctrl+Alt+V";
-const HOTKEY_LABEL: &str = "⌃⌥V";
 /// How often the clipboard is checked. macOS has no change notification; reading the change count is cheap.
 const POLL: Duration = Duration::from_millis(350);
 const THUMB: u32 = 320;
@@ -390,7 +388,8 @@ struct Snapshot {
     settings: Settings,
     media: String,
     version: &'static str,
-    hotkey: &'static str,
+    /// The hotkey as a Mac shows it ("⌃⌥V").
+    hotkey: String,
     can_paste: bool,
     /// Why the last copy wasn't kept, if it was in the last 10 seconds.
     skipped: Option<String>,
@@ -400,12 +399,14 @@ struct Snapshot {
 fn snapshot(app: AppHandle) -> Snapshot {
     let st = app.state::<State>();
     let skipped = st.last_skip.lock().unwrap().clone().filter(|(_, t)| now_ms().saturating_sub(*t) < 10_000).map(|(r, _)| r);
+    // one lock: two in the same expression would deadlock (the first guard lives to the end of the statement)
+    let settings = st.settings.lock().unwrap().clone();
     Snapshot {
         clips: st.hist.lock().unwrap().clips.clone(),
-        settings: st.settings.lock().unwrap().clone(),
+        hotkey: hotkey_label(&settings.hotkey),
+        settings,
         media: media_dir(&app).to_string_lossy().into_owned(),
         version: env!("CARGO_PKG_VERSION"),
-        hotkey: HOTKEY_LABEL,
         can_paste: pasteboard::ax_trusted(),
         skipped,
     }
@@ -474,9 +475,15 @@ fn clear(app: AppHandle, keep_starred: bool) {
     changed(&app);
 }
 
+/// Saves the settings. A new hotkey is registered first; if macOS won't take it (bad keys, or another app has it),
+/// nothing is saved and the old one stays.
 #[tauri::command]
-fn set_settings(app: AppHandle, settings: Settings) {
+fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     let st = app.state::<State>();
+    let old = st.settings.lock().unwrap().hotkey.clone();
+    if settings.hotkey != old {
+        change_hotkey(&app, &old, &settings.hotkey)?;
+    }
     *st.settings.lock().unwrap() = settings.clone();
     let gone = st.hist.lock().unwrap().prune(now_ms(), &settings);
     delete_media(&app, &gone);
@@ -484,12 +491,63 @@ fn set_settings(app: AppHandle, settings: Settings) {
     save_history(&app);
     set_paused_menu(&app, settings.paused);
     changed(&app);
+    Ok(())
+}
+
+fn change_hotkey(app: &AppHandle, old: &str, new: &str) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    let label = hotkey_label(new);
+    let _ = gs.unregister(old);
+    if let Err(e) = gs.register(new) {
+        let _ = gs.register(old);
+        return Err(format!("Couldn't use {label}: {e}. Another app may already use it."));
+    }
+    set_open_label(app, &label);
+    Ok(())
+}
+
+/// The panel turns the hotkey off while it records a new one, so pressing the current keys doesn't close it.
+#[tauri::command]
+fn hotkey_recording(app: AppHandle, active: bool) {
+    let hk = app.state::<State>().settings.lock().unwrap().hotkey.clone();
+    let gs = app.global_shortcut();
+    if active {
+        let _ = gs.unregister(hk.as_str());
+    } else if !gs.is_registered(hk.as_str()) {
+        let _ = gs.register(hk.as_str());
+    }
+}
+
+/// Registers the saved hotkey, or the default if the saved one can't be used.
+fn register_hotkey(app: &AppHandle) {
+    let st = app.state::<State>();
+    let hk = st.settings.lock().unwrap().hotkey.clone();
+    let gs = app.global_shortcut();
+    if let Err(e) = gs.register(hk.as_str()) {
+        eprintln!("MingClip: couldn't register {hk}: {e}");
+        if hk != clips::DEFAULT_HOTKEY && gs.register(clips::DEFAULT_HOTKEY).is_ok() {
+            st.settings.lock().unwrap().hotkey = clips::DEFAULT_HOTKEY.into();
+            save_settings(app);
+        }
+    }
+}
+
+struct OpenItem(MenuItem<tauri::Wry>);
+
+fn set_open_label(app: &AppHandle, label: &str) {
+    let h = app.clone();
+    let text = format!("Open MingClip    {label}");
+    let _ = app.run_on_main_thread(move || {
+        if let Some(item) = h.try_state::<OpenItem>() {
+            let _ = item.0.set_text(text);
+        }
+    });
 }
 
 fn set_paused(app: &AppHandle, paused: bool) {
     let mut s = app.state::<State>().settings.lock().unwrap().clone();
     s.paused = paused;
-    set_settings(app.clone(), s);
+    let _ = set_settings(app.clone(), s);
 }
 
 #[tauri::command]
@@ -518,11 +576,12 @@ fn hub_rect() -> Option<Rect> {
 
 fn start_hub(app: &AppHandle) {
     let (a, b) = (app.clone(), app.clone());
+    let label = hotkey_label(&app.state::<State>().settings.lock().unwrap().hotkey);
     hub::start(
         "live.fourounces.mingclip",
         "MingClip",
         vec![
-            ("open", format!("Open MingClip    {HOTKEY_LABEL}")),
+            ("open", format!("Open MingClip    {label}")),
             ("pause", "Pause / resume capture".into()),
             ("about", "About MingClip".into()),
             ("-", String::new()),
@@ -558,6 +617,7 @@ fn start_hub(app: &AppHandle) {
 }
 
 fn hide(app: &AppHandle) {
+    hotkey_recording(app.clone(), false);
     if let Some(w) = app.get_webview_window(PANEL) {
         let _ = w.hide();
         *app.state::<State>().hidden_at.lock().unwrap() = Some(Instant::now());
@@ -640,7 +700,8 @@ fn set_paused_menu(app: &AppHandle, paused: bool) {
 struct PauseItem(CheckMenuItem<tauri::Wry>);
 
 fn build_tray(app: &AppHandle, paused: bool) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", format!("Open MingClip    {HOTKEY_LABEL}"), true, None::<&str>)?;
+    let label = hotkey_label(&app.state::<State>().settings.lock().unwrap().hotkey);
+    let open = MenuItem::with_id(app, "open", format!("Open MingClip    {label}"), true, None::<&str>)?;
     let pause = CheckMenuItem::with_id(app, "pause", "Pause capture", true, paused, None::<&str>)?;
     let about_item = MenuItem::with_id(app, "about", "About MingClip", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit MingClip", true, Some("CmdOrCtrl+Q"))?;
@@ -649,6 +710,7 @@ fn build_tray(app: &AppHandle, paused: bool) -> tauri::Result<()> {
         &[&open, &pause, &PredefinedMenuItem::separator(app)?, &about_item, &PredefinedMenuItem::separator(app)?, &quit],
     )?;
     app.manage(PauseItem(pause));
+    app.manage(OpenItem(open.clone()));
     let builder = TrayIconBuilder::with_id(TRAY);
     // macOS draws the template (black + alpha) in the menu bar's own colour; Windows shows the gold glyph as is.
     #[cfg(target_os = "macos")]
@@ -694,7 +756,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, paste, copy, star, move_star, edit, add_item, delete, clear, set_settings, ask_accessibility,
-            hide_panel
+            hide_panel, hotkey_recording
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -720,9 +782,7 @@ pub fn run() {
             }
             build_tray(&handle, paused)?;
             start_hub(&handle);
-            if let Err(e) = app.global_shortcut().register(HOTKEY) {
-                eprintln!("MingClip: couldn't register {HOTKEY}: {e}");
-            }
+            register_hotkey(&handle);
             let h = handle.clone();
             agent::serve(dir.join("agent.sock"), move |cmd, args| agent_call(&h, cmd, args));
             start_watcher(handle.clone());

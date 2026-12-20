@@ -73,19 +73,35 @@ fn one() -> u32 {
 pub struct Settings {
     /// Capture is paused: nothing new is kept until it's turned back on.
     pub paused: bool,
-    /// How long each kind is kept, in days (0 = until the list is full). Starred clips are kept until unstarred.
+    /// How long each kind is kept, in days (0 = until the list is full).
     pub keep_text_days: u32,
     pub keep_image_days: u32,
     pub keep_files_days: u32,
+    /// Starred clips not used for this many days are dropped (0 = kept until unstarred). They never count towards
+    /// max_items.
+    pub keep_starred_days: u32,
     /// The most unstarred clips kept; the oldest go first.
     pub max_items: usize,
     /// Bundle ids (Mac) whose copies are never kept, on top of the built-in password managers.
     pub ignore_apps: Vec<String>,
+    /// The global shortcut that opens the panel, as an accelerator ("Ctrl+Alt+V", "Super+Shift+KeyV").
+    pub hotkey: String,
 }
+
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+V";
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { paused: false, keep_text_days: 30, keep_image_days: 7, keep_files_days: 30, max_items: 500, ignore_apps: vec![] }
+        Settings {
+            paused: false,
+            keep_text_days: 30,
+            keep_image_days: 7,
+            keep_files_days: 30,
+            max_items: 500,
+            keep_starred_days: 0,
+            ignore_apps: vec![],
+            hotkey: DEFAULT_HOTKEY.into(),
+        }
     }
 }
 
@@ -98,6 +114,46 @@ impl Settings {
         };
         (days > 0).then(|| days as u64 * 86_400_000)
     }
+
+    fn keep_starred_ms(&self) -> Option<u64> {
+        (self.keep_starred_days > 0).then(|| self.keep_starred_days as u64 * 86_400_000)
+    }
+}
+
+/// How a hotkey is shown on a Mac: "Ctrl+Alt+KeyV" → "⌃⌥V".
+pub fn hotkey_label(accel: &str) -> String {
+    let (mut mods, mut key) = (String::new(), String::new());
+    let mut have = [false; 4];
+    for t in accel.split('+').map(str::trim) {
+        match t.to_uppercase().as_str() {
+            "CONTROL" | "CTRL" => have[0] = true,
+            "OPTION" | "ALT" => have[1] = true,
+            "SHIFT" => have[2] = true,
+            "COMMAND" | "CMD" | "SUPER" | "META" => have[3] = true,
+            "COMMANDORCONTROL" | "COMMANDORCTRL" | "CMDORCTRL" | "CMDORCONTROL" => have[3] = true,
+            _ => {
+                let k = t.strip_prefix("Key").or_else(|| t.strip_prefix("Digit")).unwrap_or(t);
+                key = match k {
+                    "ArrowUp" => "↑", "ArrowDown" => "↓", "ArrowLeft" => "←", "ArrowRight" => "→",
+                    "Space" => "Space", "Enter" => "↩", "Backspace" => "⌫", "Tab" => "⇥", "Escape" => "⎋",
+                    "Backquote" => "`", "Minus" => "-", "Equal" => "=", "BracketLeft" => "[", "BracketRight" => "]",
+                    "Backslash" => "\\", "Semicolon" => ";", "Quote" => "'", "Comma" => ",", "Period" => ".",
+                    "Slash" => "/",
+                    other => other,
+                }
+                .to_string();
+                if key.chars().count() == 1 {
+                    key = key.to_uppercase();
+                }
+            }
+        }
+    }
+    for (on, sym) in have.iter().zip(["⌃", "⌥", "⇧", "⌘"]) {
+        if *on {
+            mods.push_str(sym);
+        }
+    }
+    mods + &key
 }
 
 #[derive(Default, Debug, Serialize, Deserialize)]
@@ -301,9 +357,15 @@ impl History {
         let mut kept = Vec::with_capacity(self.clips.len());
         let mut gone = Vec::new();
         let mut unstarred = 0usize;
+        let mut lost_star = false;
         for c in std::mem::take(&mut self.clips) {
             if c.starred {
-                kept.push(c);
+                if s.keep_starred_ms().is_some_and(|ms| now.saturating_sub(c.used) > ms) {
+                    lost_star = true;
+                    gone.push(c);
+                } else {
+                    kept.push(c);
+                }
                 continue;
             }
             let expired = s.keep_ms(c.kind).is_some_and(|ms| now.saturating_sub(c.used) > ms);
@@ -315,6 +377,10 @@ impl History {
             }
         }
         self.clips = kept;
+        if lost_star {
+            let order = self.star_order();
+            self.renumber(&order);
+        }
         gone
     }
 
@@ -541,6 +607,45 @@ mod tests {
         let kept: Vec<&str> = h.clips.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(kept, ["c", "b", "pinned old"]);
         assert_eq!(gone, ["a", "old", "pretend image"]);
+    }
+
+    #[test]
+    fn starred_clips_have_their_own_time_limit() {
+        let now = 1000 * DAY;
+        let mk = |text: &str, used: u64, star: u32| {
+            let mut c = t(text, used);
+            c.used = used;
+            c.starred = true;
+            c.star = star;
+            c
+        };
+        let clips = vec![mk("fresh", now - DAY, 3), mk("stale", now - 100 * DAY, 1), mk("used lately", now - 5 * DAY, 2)];
+        // 0 = kept until unstarred, however old, and the text limit doesn't touch them
+        let mut h = History { clips: clips.clone() };
+        let s = Settings { keep_text_days: 1, ..Default::default() };
+        assert!(h.prune(now, &s).is_empty());
+        // 30 days: the stale one goes and the others close up the order
+        let mut h = History { clips };
+        let s = Settings { keep_starred_days: 30, ..Default::default() };
+        let gone: Vec<String> = h.prune(now, &s).into_iter().map(|c| c.text).collect();
+        assert_eq!(gone, ["stale"]);
+        let order: Vec<(&str, u32)> = h.starred().iter().map(|c| (c.text.as_str(), c.star)).collect();
+        assert_eq!(order, [("used lately", 1), ("fresh", 2)]);
+    }
+
+    #[test]
+    fn hotkey_labels() {
+        assert_eq!(hotkey_label("Ctrl+Alt+V"), "⌃⌥V");
+        assert_eq!(hotkey_label("Super+Shift+KeyV"), "⇧⌘V");
+        assert_eq!(hotkey_label("Alt+Super+Space"), "⌥⌘Space");
+        assert_eq!(hotkey_label("Ctrl+Digit1"), "⌃1");
+    }
+
+    #[test]
+    fn settings_without_the_new_fields_load_with_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"paused":false,"keep_text_days":30,"max_items":500}"#).unwrap();
+        assert_eq!(s.hotkey, DEFAULT_HOTKEY);
+        assert_eq!(s.keep_starred_days, 0);
     }
 
     #[test]

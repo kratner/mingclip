@@ -29,7 +29,7 @@ const now = Date.now();
 const clip = (o) => ({ files: [], bytes: 20, count: 1, starred: false, star: 0, label: '', edited: false, created: now, used: now, source_name: 'Safari', ...o });
 const snap = {
   version: '0.1.0', hotkey: '⌃⌥V', can_paste: false, skipped: null, media: '/media',
-  settings: { paused: false, keep_text_days: 30, keep_image_days: 7, keep_files_days: 30, max_items: 500, ignore_apps: [] },
+  settings: { paused: false, keep_text_days: 30, keep_image_days: 7, keep_files_days: 30, max_items: 500, ignore_apps: [], keep_starred_days: 0, hotkey: 'Ctrl+Alt+V' },
   clips: [
     clip({ id: '1', kind: 'text', text: 'https://fourounces.live/downloads', used: now - 20e3 }),
     clip({ id: '2', kind: 'text', text: 'Thanks for the quick turnaround on this. I\'ll send the signed copy over tomorrow morning, and we can pick up the rest on Monday.', source_name: 'Mail', used: now - 5 * 60e3, html: '<p>x</p>' }),
@@ -60,6 +60,10 @@ window.__TAURI_INTERNALS__ = {
     if (cmd === 'star') { if (a.starred) ids.push(a.id); else ids.splice(ids.indexOf(a.id), 1); renumber(ids, s); }
     if (cmd === 'move_star') { ids.splice(ids.indexOf(a.id), 1); ids.splice(a.position - 1, 0, a.id); renumber(ids, s); }
     if (cmd === 'edit') { if (a.label != null) c.label = a.label.trim(); if (a.text != null) { c.text = a.text; c.edited = true; c.html = null; } }
+    if (cmd === 'set_settings') {
+      if (a.settings.hotkey === 'Ctrl+KeyQ') throw "Couldn't use ⌃Q: taken. Another app may already use it.";
+      s.settings = a.settings; s.hotkey = a.settings.hotkey === 'Shift+Super+KeyV' ? '⇧⌘V' : s.hotkey;
+    }
     if (cmd === 'add_item') { const n = { ...S0.clips[0], id: 'n' + Date.now(), text: a.text, label: a.label.trim(), edited: true, source_name: null }; s.clips.unshift(n); ids.push(n.id); renumber(ids, s); }
     keep(s);
     return cmd === 'edit' || cmd === 'add_item' ? 'x' : null;
@@ -160,6 +164,38 @@ for (const scheme of ['light', 'dark']) {
     await page.fill('.search', '');
     await page.click('header .icon');
     await page.screenshot({ path: path.join(out, 'settings.png') });
+    // starred clips get their own time limit
+    const starSel = page.locator('.field', { hasText: 'Starred' }).locator('select');
+    if (await starSel.inputValue() !== '0') fail('starred default not "until unstarred"');
+    await starSel.selectOption('30');
+    last = await page.evaluate(() => window.__calls.at(-1));
+    if (last[0] !== 'set_settings' || last[1].settings.keep_starred_days !== 30) fail('starred days: ' + JSON.stringify(last));
+    // hotkey: record a new one
+    const calls = () => page.evaluate(() => window.__calls.map((c) => c[0] + (c[1] && 'active' in c[1] ? ':' + c[1].active : '')));
+    n = (await calls()).length;
+    await page.click('.field.hotkey .btn');
+    await page.keyboard.press('KeyX');                       // no modifier: refused, still recording
+    if (!(await page.textContent('.hint.warn') || '').includes('⌃, ⌥ or ⌘')) fail('no-modifier warning');
+    await page.keyboard.press('Escape');                     // cancels recording, stays in Settings
+    if (!(await page.$('.field.hotkey'))) fail('Esc while recording left Settings');
+    await page.click('.field.hotkey .btn');
+    await page.screenshot({ path: path.join(out, 'hotkey-recording.png') });
+    await page.keyboard.press('Meta+Shift+KeyV');
+    await page.waitForTimeout(50);
+    last = await page.evaluate(() => window.__calls.filter((c) => c[0] === 'set_settings').at(-1));
+    if (last[1].settings.hotkey !== 'Shift+Super+KeyV' || last[1].settings.keep_starred_days !== 30) fail('hotkey save: ' + JSON.stringify(last));
+    const seq = (await calls()).slice(n);
+    if (seq[0] !== 'hotkey_recording:true' || !seq.includes('hotkey_recording:false')) fail('hotkey not paused while recording: ' + seq);
+    // a hotkey macOS refuses shows why
+    await page.click('.field.hotkey .btn');
+    await page.keyboard.press('Control+KeyQ');
+    await page.waitForSelector('.hint.warn');
+    if (!(await page.textContent('.hint.warn')).includes("Couldn't use")) fail('refused hotkey message');
+    await page.screenshot({ path: path.join(out, 'hotkey-refused.png') });
+    await page.reload(); await page.waitForSelector('.row');
+    await page.click('header .icon');
+    if ((await page.textContent('.field.hotkey kbd')) !== '⇧⌘V') fail('new hotkey label');
+    if (!(await page.$('.field.hotkey .link'))) fail('no Reset link for a changed hotkey');
   }
   await page.evaluate(() => sessionStorage.clear());
   await page.close();
