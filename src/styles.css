@@ -37,8 +37,13 @@ header { display: flex; align-items: center; padding: 8px 10px; border-bottom: 1
 
 .row { display: flex; align-items: center; margin: 0 6px; padding: 6px 8px; border-radius: var(--fo-radius-md); }
 .row.sel { background: var(--fo-gold-soft); }
-.row.drop { box-shadow: inset 0 2px 0 var(--fo-gold); }
-.row[draggable="true"] { cursor: grab; }
+.row.movable { cursor: grab; }
+.row.dragging { opacity: .45; cursor: grabbing; }
+.row { position: relative; }
+.row.drop::before, .row.drop-after::after { content: ""; position: absolute; left: 6px; right: 6px; height: 3px;
+  border-radius: 2px; background: var(--fo-gold); pointer-events: none; }
+.row.drop::before { top: -2px; }
+.row.drop-after::after { bottom: -2px; }
 .row .grip { color: var(--fo-muted); font-size: 11px; letter-spacing: -2px; margin: 0 8px 0 -2px; opacity: .55; }
 .row.sel .grip { opacity: 1; }
 .row .label { font-weight: 700; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -1,6 +1,6 @@
 [package]
 name = "mingclip"
-version = "0.2.0"
+version = "0.2.1"
 description = "Clipboard history from the menu bar: search, pin, paste as plain text."
 authors = ["Keith Ratner <keith@fourounces.live>"]
 license = "MIT"

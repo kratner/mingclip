@@ -63,7 +63,13 @@ export default function App() {
   const [view, setView] = useState<View>("list");
   const [tab, setTabState] = useState<Tab>(() => (localStorage.getItem("mingclip.tab") === "starred" ? "starred" : "history"));
   const [editing, setEditing] = useState<Editing | null>(null);
-  const [drag, setDrag] = useState<{ id: string; over: number } | null>(null);
+  // Drag to reorder (Starred): mouse events, not HTML drag-and-drop, so no native drag session starts (one takes
+  // focus from the panel, which then hides). `slot` is the gap the row would drop into: 0 = above the first row.
+  const [drag, setDrag] = useState<{ id: string; from: number; slot: number } | null>(null);
+  const press = useRef<{ id: string; from: number; y: number } | null>(null);
+  const dragRef = useRef(drag);
+  dragRef.current = drag;
+  const swallowClick = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -144,6 +150,59 @@ export default function App() {
     if (position < 1 || position > starredCount || position === c.star) return;
     act("move_star", { id: c.id, position });
   };
+  const moveToRef = useRef(moveTo);
+  moveToRef.current = moveTo;
+  const snapRef = useRef(snap);
+  snapRef.current = snap;
+
+  // While a press or drag is on, follow the mouse anywhere (even outside a row), scroll near the list's edges, drop on
+  // release. Escape cancels.
+  useEffect(() => {
+    const slotAt = (y: number) => {
+      const rows = listRef.current ? Array.from(listRef.current.querySelectorAll<HTMLElement>(".row[data-i]")) : [];
+      let slot = 0;
+      rows.forEach((r) => { const b = r.getBoundingClientRect(); if (y > b.top + b.height / 2) slot += 1; });
+      return slot;
+    };
+    const onMove = (e: MouseEvent) => {
+      const pr = press.current;
+      if (!pr) return;
+      const d = dragRef.current;
+      if (!d && Math.abs(e.clientY - pr.y) < 5) return;
+      e.preventDefault();
+      const list = listRef.current;
+      if (list) {
+        const b = list.getBoundingClientRect();
+        if (e.clientY < b.top + 24) list.scrollTop -= 10;
+        else if (e.clientY > b.bottom - 24) list.scrollTop += 10;
+      }
+      const slot = slotAt(e.clientY);
+      if (!d || d.slot !== slot) setDrag({ id: pr.id, from: pr.from, slot });
+    };
+    const onUp = () => {
+      const pr = press.current;
+      press.current = null;
+      const d = dragRef.current;
+      if (!pr || !d) return;
+      swallowClick.current = true; // the click that follows this release isn't a paste
+      setTimeout(() => { swallowClick.current = false; }, 0);
+      setDrag(null);
+      const to = d.slot > d.from ? d.slot - 1 : d.slot; // index once the row is lifted out
+      const c = snapRef.current && snapRef.current.clips.find((x) => x.id === d.id);
+      if (c && to !== d.from) moveToRef.current(c, to + 1);
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && press.current) { e.stopPropagation(); press.current = null; setDrag(null); }
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("keydown", onEsc, true);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("keydown", onEsc, true);
+    };
+  }, []);
 
   const onKey = (e: React.KeyboardEvent) => {
     if (view === "edit") return; // the editor handles its own keys
@@ -217,20 +276,15 @@ export default function App() {
             {shown.map((c, i) => (
               <Row
                 key={c.id} clip={c} index={i} selected={i === sel} media={snap.media}
-                movable={canMove} dropBefore={!!drag && drag.over === i && drag.id !== c.id}
-                onHover={() => setSel(i)}
-                onPaste={(plain) => paste(c, plain)}
+                movable={canMove} dragging={!!drag && drag.id === c.id}
+                dropBefore={!!drag && drag.slot === i && drag.slot !== drag.from && drag.slot !== drag.from + 1}
+                dropAfter={!!drag && i === shown.length - 1 && drag.slot === shown.length && drag.from !== shown.length - 1}
+                onHover={() => { if (!drag) setSel(i); }}
+                onPaste={(plain) => { if (!swallowClick.current) paste(c, plain); }}
                 onStar={() => act("star", { id: c.id, starred: !c.starred })}
                 onEdit={() => openEditor(c.id)}
                 onDelete={() => act("delete", { id: c.id })}
-                onDragStart={() => setDrag({ id: c.id, over: i })}
-                onDragOver={() => drag && drag.over !== i && setDrag({ ...drag, over: i })}
-                onDrop={() => {
-                  const d = drag && snap.clips.find((x) => x.id === drag.id);
-                  setDrag(null);
-                  if (d) moveTo(d, i + 1);
-                }}
-                onDragEnd={() => setDrag(null)}
+                onPress={(y) => { press.current = { id: c.id, from: i, y }; }}
               />
             ))}
           </div>
@@ -270,9 +324,10 @@ export default function App() {
 }
 
 function Row(p: {
-  clip: Clip; index: number; selected: boolean; media: string; movable: boolean; dropBefore: boolean;
+  clip: Clip; index: number; selected: boolean; media: string; movable: boolean;
+  dragging: boolean; dropBefore: boolean; dropAfter: boolean;
   onHover: () => void; onPaste: (plain: boolean) => void; onStar: () => void; onEdit: () => void; onDelete: () => void;
-  onDragStart: () => void; onDragOver: () => void; onDrop: () => void; onDragEnd: () => void;
+  onPress: (y: number) => void;
 }) {
   const c = p.clip;
   let body: React.ReactNode;
@@ -294,12 +349,15 @@ function Row(p: {
   if (c.count > 1) parts.push(`×${c.count}`);
   return (
     <div
-      className={"row" + (p.selected ? " sel" : "") + (p.dropBefore ? " drop" : "")} data-i={p.index}
-      draggable={p.movable}
-      onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", c.id); p.onDragStart(); }}
-      onDragOver={(e) => { if (p.movable) { e.preventDefault(); p.onDragOver(); } }}
-      onDrop={(e) => { e.preventDefault(); p.onDrop(); }}
-      onDragEnd={p.onDragEnd}
+      className={"row" + (p.selected ? " sel" : "") + (p.movable ? " movable" : "") + (p.dragging ? " dragging" : "")
+        + (p.dropBefore ? " drop" : "") + (p.dropAfter ? " drop-after" : "")}
+      data-i={p.index}
+      onMouseDown={(e) => {
+        // press anywhere on a starred row but its buttons; it becomes a drag once the mouse moves
+        if (!p.movable || e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+        e.preventDefault();
+        p.onPress(e.clientY);
+      }}
       onMouseMove={p.onHover} onClick={(e) => p.onPaste(e.shiftKey)} onDoubleClick={(e) => { e.preventDefault(); }}
       title={p.movable ? "Click to paste · drag to reorder" : "Click to paste · ⇧-click to paste as plain text"}
     >

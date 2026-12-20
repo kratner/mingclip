@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 (2026-12-19)
+
+- **Drag to reorder the Starred list works in the app.** 0.2.0 used HTML drag-and-drop, which starts a native drag
+  session that can take focus from the panel (and the panel hides when it loses focus). Rows now follow the mouse
+  directly: press a starred row, drag, release where the gold bar shows; the list scrolls near its edges, Esc cancels,
+  and releasing a drag doesn't paste.
+
 ## 0.2.0 (2026-12-19)
 
 - **Starred list.** Pin is now Star (⌘D). A Starred tab (Tab to switch) keeps starred clips in an order you set by

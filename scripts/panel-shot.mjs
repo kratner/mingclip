@@ -88,13 +88,40 @@ for (const scheme of ['light', 'dark']) {
     // ⌥↓ moves the first starred clip down one
     await page.keyboard.press('Home');
     await page.keyboard.press('Alt+ArrowDown');
-    let last = await page.evaluate(() => window.__calls.at(-1));
+    let last = await page.evaluate(() => window.__calls.slice(-1)[0]);
     if (JSON.stringify(last) !== JSON.stringify(['move_star', { id: '7', position: 2 }])) fail('alt-down: ' + JSON.stringify(last));
-    // drag the third row to the top
+    // drag with the mouse: press a row, move in steps, release over another row's top half
+    const dragRow = async (from, toY, shot) => {
+      const box = await (await page.$(`.row[data-i="${from}"]`)).boundingBox();
+      await page.mouse.move(box.x + 120, box.y + box.height / 2);
+      await page.mouse.down();
+      for (let k = 1; k <= 8; k++) await page.mouse.move(box.x + 120, box.y + box.height / 2 + (toY - box.y - box.height / 2) * k / 8);
+      if (shot) await page.screenshot({ path: path.join(out, shot) });
+      await page.mouse.up();
+      await page.waitForTimeout(50);
+    };
+    const rowBox = async (i) => (await page.$(`.row[data-i="${i}"]`)).boundingBox();
     await page.reload(); await page.waitForSelector('.row .grip');
-    await page.dragAndDrop('.row[data-i="2"]', '.row[data-i="0"]');
-    last = await page.evaluate(() => window.__calls.at(-1));
-    if (JSON.stringify(last) !== JSON.stringify(['move_star', { id: '8', position: 1 }])) fail('drag: ' + JSON.stringify(last));
+    let n = await page.evaluate(() => window.__calls.length);
+    await dragRow(2, (await rowBox(0)).y + 4, 'dragging.png');   // third row to the top
+    last = await page.evaluate(() => window.__calls.slice(-1)[0]);
+    const callsNow = await page.evaluate(() => window.__calls.map((c) => c[0]));
+    if (JSON.stringify(last) !== JSON.stringify(['move_star', { id: '8', position: 1 }])) fail('drag up: ' + JSON.stringify(last));
+    if (callsNow.slice(n).includes('paste')) fail('releasing a drag pasted');
+    // a press without moving is still a click (paste)
+    n = callsNow.length;
+    await page.click('.row[data-i="1"]');
+    const afterClick = await page.evaluate(() => window.__calls.map((c) => c[0]));
+    if (!afterClick.slice(n).includes('paste') || afterClick.slice(n).includes('move_star')) fail('click: ' + afterClick.slice(n));
+    // drag the (new) first row past the last one: it goes to the end
+    await page.reload(); await page.waitForSelector('.row .grip');
+    const lastBox = await rowBox(2);
+    await dragRow(0, lastBox.y + lastBox.height - 3);
+    last = await page.evaluate(() => window.__calls.slice(-1)[0]);
+    if (JSON.stringify(last) !== JSON.stringify(['move_star', { id: '8', position: 3 }])) fail('drag down: ' + JSON.stringify(last));
+    // and back to the top so the rest of the flow sees "Thanks" first
+    await page.reload(); await page.waitForSelector('.row .grip');
+    await dragRow(2, (await rowBox(0)).y + 4);
     await page.reload(); await page.waitForSelector('.row .grip');
     const after = await texts(page, '.row .text');
     if (after[0] !== 'Thanks, talk soon!') fail('after drag: ' + after);
