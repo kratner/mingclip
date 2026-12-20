@@ -25,7 +25,7 @@ picker. Free, MIT.
 - **M3 Windows (v0.6.0, 2026-12-20, Keith: "proceed with Windows").** Same app in the tray: clipboard sequence number watcher, honour `ExcludeClipboardContentFromMonitorProcessing`
   and `CanIncludeInClipboardHistory = 0` (what Windows password managers set), agent over loopback TCP like the hub
   (plus a token in a user-only file, so other accounts can't use the port). Built and checked on the PC: capture of
-  text, images and files, both skip markers, the token. Waiting on Keith to try the panel, hotkeys and paste there.
+  text, images and files, both skip markers, the token. Keith, 2026-12-20: "I can't test the hotkey from here but everything else is working." The PC hotkeys are still to try.
 - **M4 Release.** GitHub release, fourounces.live/downloads, the Bright Hall (SDLC).
 
 ## Decisions (provisional unless dated with Keith's words)
