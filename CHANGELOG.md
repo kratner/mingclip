@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.6.0 (2026-12-20): Windows
+## 0.6.0 (2026-12-20): Windows, and the first release
+
+MingClip keeps everything you copy (text, images, files) so you can find it again: open it from the menu bar or
+tray (⌃⌥V, Ctrl+Alt+V on Windows), type to search, press ↵ to paste it where you were. Star what you use often to
+keep it on a Starred list, in your own order, with labels you can edit; sync that list between your computers
+through a folder you choose, encrypted. Your history never leaves your computer, and copies from password
+managers are never kept. Free and open source (MIT). New in 0.6.0:
 
 - **MingClip runs on Windows** (10 and 11), in the tray, with the same panel, Starred list, preview, hotkeys
   (Ctrl+Alt+V to open, Ctrl+Alt+Shift+V for plain text) and sync. The panel names the keys Ctrl, Alt and Shift.

@@ -600,9 +600,12 @@ mod tests {
     #[test]
     fn running_apps_and_names() {
         let apps = super::running_apps();
-        assert!(apps.iter().any(|(id, _)| id == "com.apple.finder"), "Finder is always running");
         assert!(apps.iter().all(|(id, name)| !id.is_empty() && !name.is_empty()));
         assert_eq!(super::app_name("com.apple.finder").as_deref(), Some("Finder"));
         assert_eq!(super::app_name("com.example.not-installed"), None);
+        if std::env::var_os("CI").is_some() {
+            return; // a build machine may have no desktop session, so no Finder in the running apps
+        }
+        assert!(apps.iter().any(|(id, _)| id == "com.apple.finder"), "Finder is always running");
     }
 }
