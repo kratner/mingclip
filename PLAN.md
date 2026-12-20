@@ -26,7 +26,7 @@ picker. Free, MIT.
   and `CanIncludeInClipboardHistory = 0` (what Windows password managers set), agent over loopback TCP like the hub
   (plus a token in a user-only file, so other accounts can't use the port). Built and checked on the PC: capture of
   text, images and files, both skip markers, the token. Keith, 2026-12-20: "I can't test the hotkey from here but everything else is working." The PC hotkeys are still to try.
-- **M4 Release.** GitHub release, fourounces.live/downloads, the Bright Hall (SDLC).
+- **M4 Release.** GitHub release, fourounces.live/downloads, the Bright Hall (SDLC). **Done 2026-12-20:** v0.6.0 released by CI from the tag (signed universal .dmg + Windows installer, https://github.com/kratner/mingclip/releases/tag/v0.6.0); fourounces.live/mingclip/ + home Tools row; Bright Hall pavilion (#mingclip, 明剪). LinkedIn draft: planning #123. Still to check: Windows hotkeys, Open at login.
 
 ## Decisions (provisional unless dated with Keith's words)
 
