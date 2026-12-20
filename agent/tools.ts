@@ -20,6 +20,15 @@ const line = (c: any) => {
   const label = c.label ? `${c.label}: ` : '';
   return `${c.starred ? '★' : ' '} ${c.id}  ${label}${what}  (${[c.source, ago(c.copied)].filter(Boolean).join(', ')})`;
 };
+const syncText = (s: any) => {
+  if (!s.on) return 'Sync is off.';
+  const others = s.others.length
+    ? s.others.map((o: any) => `${o.name} (seen ${ago(o.seen)})`).join(', ')
+    : 'none yet';
+  return [`Syncing the Starred list through ${s.folder} as ${s.name}.`, `Other computers: ${others}.`,
+    s.error ? `Problem: ${s.error}` : '', s.unreadable ? `${s.unreadable} file(s) couldn't be read.` : '']
+    .filter(Boolean).join('\n');
+};
 const list = (cs: any[]) => (cs.length ? cs.map(line).join('\n') : 'No clips.');
 
 export const TOOLS = [
@@ -92,6 +101,40 @@ export const TOOLS = [
     input: { id: z.string().min(1), plain: z.boolean().default(false) },
     run: (a) => call('clip.copy', a),
     text: (c) => `Copied ${c.id} to the clipboard`,
+  }),
+  tool({
+    name: 'sync.status', title: 'Sync status', readOnly: true, aliases: ['sync'],
+    description: 'Whether the Starred list syncs between computers, through which folder, which other computers ' +
+      'share it and when each was last seen, and any problem (folder missing, unreadable files).',
+    input: {},
+    run: () => call('sync.status'),
+    text: syncText,
+  }),
+  tool({
+    name: 'sync.setup', title: 'Turn on sync', readOnly: false,
+    description: 'Syncs the Starred list (text items, labels, order) through a folder the computers all sync ' +
+      '(Google Drive, iCloud Drive, Dropbox), encrypted with a passphrase (8+ characters). The first computer ' +
+      'starts the sync; the others join with the same folder and passphrase. Only the person should choose the ' +
+      'passphrase. From the command line, pass it in MINGCLIP_SYNC_PASSPHRASE rather than --passphrase so it ' +
+      'stays out of the process list.',
+    input: { folder: z.string().min(1).describe('The folder to sync through'), passphrase: z.string().optional() },
+    run: (a) => call('sync.setup', { folder: a.folder, passphrase: a.passphrase ?? process.env.MINGCLIP_SYNC_PASSPHRASE ?? '' }),
+    text: syncText,
+  }),
+  tool({
+    name: 'sync.now', title: 'Sync now', readOnly: false,
+    description: 'Runs a sync round now instead of waiting the few seconds for the next one.',
+    input: {},
+    run: () => call('sync.now'),
+    text: syncText,
+  }),
+  tool({
+    name: 'sync.off', title: 'Turn off sync', readOnly: false,
+    description: 'Stops syncing on this computer: forgets the key and takes its file out of the folder. The Starred ' +
+      'list stays as it is here and on the other computers.',
+    input: {},
+    run: () => call('sync.off'),
+    text: syncText,
   }),
   tool({
     name: 'status', title: 'MingClip status', readOnly: true,

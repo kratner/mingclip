@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 (2026-12-20)
+
+- **Sync the Starred list between computers.** Settings → Sync: choose a folder your computers all sync (Google
+  Drive, iCloud Drive, Dropbox) and a passphrase, and turn it on; do the same on the other computers. No server and
+  no account. Each computer writes its own file into `<folder>/MingClip Sync/`, encrypted (XChaCha20-Poly1305, key
+  from the passphrase with Argon2id), and reads the others' every few seconds. For each item the newest change wins
+  (an edit, a star, an unstar or a delete), and the order comes from whoever reordered last. The same text starred
+  on two computers becomes one item. Text items only: starred images and files stay on their computer and keep
+  their place. A wrong passphrase is refused rather than starting a second sync.
+- **Agents:** `sync.status`, `sync.setup` (passphrase from `MINGCLIP_SYNC_PASSPHRASE`), `sync.now`, `sync.off`.
+
 ## 0.3.1 (2026-12-20)
 
 - **⌃Tab / ⌃⇧Tab** step forwards and backwards through All, Text, Images and Files, wrapping round. Tab still switches

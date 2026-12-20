@@ -14,10 +14,14 @@ type Clip = {
 };
 type Settings = {
   paused: boolean; keep_text_days: number; keep_image_days: number; keep_files_days: number;
-  max_items: number; ignore_apps: string[]; keep_starred_days: number; hotkey: string;
+  max_items: number; ignore_apps: string[]; keep_starred_days: number; hotkey: string; sync_dir: string;
+};
+type SyncStatus = {
+  on: boolean; folder: string; name: string; last: number | null; error: string | null;
+  others: { name: string; seen: number }[]; unreadable: number;
 };
 type Snapshot = {
-  clips: Clip[]; settings: Settings; media: string; version: string; hotkey: string; can_paste: boolean;
+  clips: Clip[]; settings: Settings; media: string; version: string; hotkey: string; can_paste: boolean; sync: SyncStatus;
   skipped: string | null;
 };
 type View = "list" | "edit" | "settings" | "about";
@@ -559,6 +563,7 @@ function SettingsView(p: { snap: Snapshot; onBack: () => void; act: (c: string, 
         The list limit counts only unstarred clips. A starred clip's time counts from the last time you pasted or
         copied it.
       </p>
+      <SyncSection sync={p.snap.sync} />
       <h2>Never keep copies from</h2>
       <p className="hint">
         Password managers (1Password, Bitwarden, Keychain, Passwords, KeePassXC, LastPass, Dashlane and others) and
@@ -575,6 +580,81 @@ function SettingsView(p: { snap: Snapshot; onBack: () => void; act: (c: string, 
           : <button onClick={() => setConfirm(true)}>Clear everything…</button>}
       </div>
     </div>
+  );
+}
+
+const folderName = (f: string) => f.split("/").filter(Boolean).pop() || f;
+
+/// Settings → Sync: the Starred list between computers, through a folder they all sync, encrypted with a passphrase.
+function SyncSection(p: { sync: SyncStatus }) {
+  const [folder, setFolder] = useState("");
+  const [pass, setPass] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [confirmOff, setConfirmOff] = useState(false);
+  const s = p.sync;
+  const run = async (f: () => Promise<unknown>) => {
+    setBusy(true); setMsg(null);
+    try { await f(); } catch (e) { setMsg(String(e)); } finally { setBusy(false); }
+  };
+  const choose = () => run(async () => {
+    const f = await invoke<string | null>("choose_folder");
+    if (f) setFolder(f);
+  });
+  const turnOn = () => run(async () => { await invoke("sync_setup", { folder, passphrase: pass }); setPass(""); });
+  if (!s.on) {
+    return (
+      <>
+        <h2>Sync</h2>
+        <p className="hint">
+          Share the Starred list with your other computers through a folder they all sync, such as Google Drive,
+          iCloud Drive or Dropbox. It's encrypted with your passphrase before it leaves this computer. Text items only:
+          starred images and files stay here.
+        </p>
+        <div className="field sync-folder">
+          <span title={folder}>{folder ? folderName(folder) : "No folder chosen"}</span>
+          <button className="btn" onClick={choose} disabled={busy}>Choose…</button>
+        </div>
+        <label className="field">
+          <span>Passphrase</span>
+          <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} placeholder="8 or more characters"
+            onKeyDown={(e) => { if (e.key === "Enter" && folder && pass.length >= 8) turnOn(); }} />
+        </label>
+        <p className="hint">
+          Use the same folder and passphrase on every computer. The passphrase can't be recovered: if you forget it,
+          turn sync off everywhere and start again with a new folder.
+        </p>
+        <div className="buttons">
+          <button className="btn primary" disabled={busy || !folder || pass.length < 8} onClick={turnOn}>
+            {busy ? "Turning on…" : "Turn on sync"}
+          </button>
+        </div>
+        {msg && <p className="hint warn">{msg}</p>}
+      </>
+    );
+  }
+  return (
+    <>
+      <h2>Sync</h2>
+      <p className="sync-on">
+        Syncing the Starred list through <strong title={s.folder}>{folderName(s.folder)}</strong> as {s.name}.
+      </p>
+      <p className="hint">
+        {s.others.length
+          ? "With " + s.others.map((o) => `${o.name} (seen ${ago(o.seen)})`).join(", ") + "."
+          : "No other computers yet. On each one, turn on sync with the same folder and passphrase."}
+        {s.unreadable > 0 && ` ${s.unreadable} file${s.unreadable === 1 ? "" : "s"} in the folder couldn't be read (still syncing, or another passphrase).`}
+      </p>
+      {s.error && <p className="hint warn">{s.error}</p>}
+      {msg && <p className="hint warn">{msg}</p>}
+      <div className="buttons">
+        <button onClick={() => run(() => invoke("sync_now"))} disabled={busy}>Sync now</button>
+        {confirmOff
+          ? <button className="danger" onClick={() => { setConfirmOff(false); run(() => invoke("sync_off")); }}>Really turn off</button>
+          : <button onClick={() => setConfirmOff(true)}>Turn off sync…</button>}
+      </div>
+      {confirmOff && <p className="hint">The Starred list stays as it is, here and on the other computers. They just stop hearing from this one.</p>}
+    </>
   );
 }
 

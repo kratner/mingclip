@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex,
-        atomic::{AtomicIsize, Ordering},
+        atomic::{AtomicBool, AtomicIsize, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -28,6 +28,7 @@ mod agent;
 mod clips;
 mod hub;
 mod pasteboard;
+mod sync;
 
 use clips::{Added, Clip, History, Kind, Settings, hotkey_label};
 
@@ -45,6 +46,9 @@ struct State {
     /// Why the last copy wasn't kept (shown in the panel for a moment), and when.
     last_skip: Mutex<Option<(String, u64)>>,
     hidden_at: Mutex<Option<Instant>>,
+    sync: Mutex<SyncRt>,
+    /// A dialog of ours is open (the folder picker): losing focus to it mustn't hide the panel.
+    modal: AtomicBool,
 }
 
 fn now_ms() -> u64 {
@@ -314,6 +318,20 @@ fn agent_call(app: &AppHandle, cmd: &str, args: &Value) -> Result<Value, String>
             let n = st.hist.lock().unwrap().clips.len();
             Ok(json!({"version": env!("CARGO_PKG_VERSION"), "clips": n, "paused": s.paused, "settings": s}))
         }
+        "sync.status" => Ok(json!(sync_status(app.clone()))),
+        "sync.now" => {
+            sync_once(app);
+            Ok(json!(sync_status(app.clone())))
+        }
+        "sync.setup" => {
+            let folder = args.get("folder").and_then(|v| v.as_str()).ok_or("folder is required")?;
+            let pass = args.get("passphrase").and_then(|v| v.as_str()).ok_or("passphrase is required")?;
+            sync_setup_inner(app, folder, pass).map(|s| json!(s))
+        }
+        "sync.off" => {
+            sync_off_inner(app);
+            Ok(json!(sync_status(app.clone())))
+        }
         "clips.recent" | "clips.search" => {
             let q = if cmd == "clips.search" {
                 args.get("query").and_then(|v| v.as_str()).ok_or("query is required")?.to_string()
@@ -391,6 +409,7 @@ struct Snapshot {
     /// The hotkey as a Mac shows it ("⌃⌥V").
     hotkey: String,
     can_paste: bool,
+    sync: SyncStatus,
     /// Why the last copy wasn't kept, if it was in the last 10 seconds.
     skipped: Option<String>,
 }
@@ -404,6 +423,7 @@ fn snapshot(app: AppHandle) -> Snapshot {
     Snapshot {
         clips: st.hist.lock().unwrap().clips.clone(),
         hotkey: hotkey_label(&settings.hotkey),
+        sync: sync_status(app.clone()),
         settings,
         media: media_dir(&app).to_string_lossy().into_owned(),
         version: env!("CARGO_PKG_VERSION"),
@@ -478,8 +498,10 @@ fn clear(app: AppHandle, keep_starred: bool) {
 /// Saves the settings. A new hotkey is registered first; if macOS won't take it (bad keys, or another app has it),
 /// nothing is saved and the old one stays.
 #[tauri::command]
-fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
+fn set_settings(app: AppHandle, mut settings: Settings) -> Result<(), String> {
     let st = app.state::<State>();
+    // the sync folder changes only through sync_setup / sync_off (the panel's copy may be out of date)
+    settings.sync_dir = st.settings.lock().unwrap().sync_dir.clone();
     let old = st.settings.lock().unwrap().hotkey.clone();
     if settings.hotkey != old {
         change_hotkey(&app, &old, &settings.hotkey)?;
@@ -558,6 +580,241 @@ fn ask_accessibility() -> bool {
 #[tauri::command]
 fn hide_panel(app: AppHandle) {
     hide(&app);
+}
+
+// ---- Sync (the Starred list, between computers, through a folder) --------------------------------------------------
+
+#[derive(Default)]
+struct SyncRt {
+    key: Option<sync::Key>,
+    state: sync::State,
+    device: String,
+    name: String,
+    last: Option<u64>,
+    last_write: u64,
+    error: Option<String>,
+    others: Vec<OtherComputer>,
+    unreadable: usize,
+}
+
+#[derive(Serialize, Clone, PartialEq)]
+struct OtherComputer {
+    name: String,
+    /// When it last wrote its file (ms since 1970).
+    seen: u64,
+}
+
+#[derive(Serialize, Clone)]
+struct SyncStatus {
+    on: bool,
+    folder: String,
+    /// This computer's name, as the others see it.
+    name: String,
+    last: Option<u64>,
+    error: Option<String>,
+    others: Vec<OtherComputer>,
+    /// Files in the folder that couldn't be read (still syncing, or written with another passphrase).
+    unreadable: usize,
+}
+
+const SYNC_EVERY: Duration = Duration::from_secs(3);
+/// Even with nothing new, a computer rewrites its file this often so the others can show when it was last seen.
+const SYNC_HEARTBEAT_MS: u64 = 10 * 60_000;
+
+fn computer_name() -> String {
+    #[cfg(target_os = "macos")]
+    let n = std::process::Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string());
+    #[cfg(not(target_os = "macos"))]
+    let n = std::env::var("COMPUTERNAME").ok();
+    n.filter(|s| !s.is_empty()).unwrap_or_else(|| "This computer".into())
+}
+
+/// Loads this computer's sync identity, key and state at launch.
+fn sync_init(dir: &Path, settings: &Settings) -> SyncRt {
+    let id_path = dir.join("device-id");
+    let device = fs::read_to_string(&id_path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| {
+        let id = clips::new_id();
+        let _ = write_atomic(&id_path, id.as_bytes());
+        id
+    });
+    let key = if settings.sync_dir.is_empty() {
+        None
+    } else {
+        use base64::Engine;
+        fs::read_to_string(dir.join("sync.key"))
+            .ok()
+            .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s.trim()).ok())
+            .and_then(|b| <sync::Key>::try_from(b.as_slice()).ok())
+    };
+    SyncRt { key, state: load_json(&dir.join("sync-state.json")), device, name: computer_name(), ..Default::default() }
+}
+
+#[tauri::command]
+fn sync_status(app: AppHandle) -> SyncStatus {
+    let st = app.state::<State>();
+    let folder = st.settings.lock().unwrap().sync_dir.clone();
+    let rt = st.sync.lock().unwrap();
+    SyncStatus {
+        on: rt.key.is_some() && !folder.is_empty(),
+        folder,
+        name: rt.name.clone(),
+        last: rt.last,
+        error: rt.error.clone(),
+        others: rt.others.clone(),
+        unreadable: rt.unreadable,
+    }
+}
+
+/// One sync round: read the other computers' files, merge, apply here, write ours if anything changed.
+fn sync_once(app: &AppHandle) {
+    let st = app.state::<State>();
+    let folder = st.settings.lock().unwrap().sync_dir.clone();
+    let (key, device, name) = {
+        let rt = st.sync.lock().unwrap();
+        match rt.key {
+            Some(k) if !folder.is_empty() => (k, rt.device.clone(), rt.name.clone()),
+            _ => return,
+        }
+    };
+    let now = now_ms();
+    let (files, bad) = match sync::read_others(&folder, &key, &device) {
+        Ok(x) => x,
+        Err(e) => {
+            let mut rt = st.sync.lock().unwrap();
+            if rt.error.as_deref() != Some(e.as_str()) {
+                rt.error = Some(e);
+                drop(rt);
+                changed(app);
+            }
+            return;
+        }
+    };
+    let remotes: Vec<sync::State> = files.iter().map(|f| f.state.clone()).collect();
+    let (local, state_changed, mine) = {
+        let mut h = st.hist.lock().unwrap();
+        let mut rt = st.sync.lock().unwrap();
+        let (l, s) = sync::round(&mut h, &mut rt.state, &remotes, now);
+        (l, s, sync::DeviceFile { device: device.clone(), name, updated: now, state: rt.state.clone() })
+    };
+    if local {
+        save_history(app);
+    }
+    if state_changed {
+        let _ = write_atomic(&data_dir(app).join("sync-state.json"), &serde_json::to_vec(&mine.state).unwrap_or_default());
+    }
+    let last_write = st.sync.lock().unwrap().last_write;
+    let need_write =
+        state_changed || now.saturating_sub(last_write) > SYNC_HEARTBEAT_MS || !sync::has_mine(&folder, &device);
+    let write_err = if need_write { sync::write_mine(&folder, &key, &mine).err() } else { None };
+    let mut others: Vec<OtherComputer> = files.iter().map(|f| OtherComputer { name: f.name.clone(), seen: f.updated }).collect();
+    others.sort_by(|a, b| a.name.cmp(&b.name));
+    let tell = {
+        let mut rt = st.sync.lock().unwrap();
+        if need_write && write_err.is_none() {
+            rt.last_write = now;
+        }
+        let news = rt.error != write_err || rt.others != others || rt.unreadable != bad;
+        rt.last = Some(now);
+        rt.error = write_err;
+        rt.others = others;
+        rt.unreadable = bad;
+        news || local
+    };
+    if tell {
+        changed(app);
+    }
+}
+
+fn start_sync(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(SYNC_EVERY);
+        sync_once(&app);
+    });
+}
+
+fn sync_setup_inner(app: &AppHandle, folder: &str, passphrase: &str) -> Result<SyncStatus, String> {
+    let key = sync::join(folder, passphrase)?;
+    let dir = data_dir(app);
+    {
+        use base64::Engine;
+        write_atomic(&dir.join("sync.key"), base64::engine::general_purpose::STANDARD.encode(key).as_bytes())
+            .map_err(|e| format!("Couldn't save the key: {e}"))?;
+    }
+    let _ = fs::remove_file(dir.join("sync-state.json"));
+    let st = app.state::<State>();
+    {
+        let mut rt = st.sync.lock().unwrap();
+        rt.key = Some(key);
+        rt.state = sync::State::default();
+        rt.error = None;
+        rt.others.clear();
+        rt.last = None;
+        rt.last_write = 0;
+    }
+    st.settings.lock().unwrap().sync_dir = folder.to_string();
+    save_settings(app);
+    sync_once(app);
+    changed(app);
+    Ok(sync_status(app.clone()))
+}
+
+/// Turns sync off here: forgets the key, takes this computer's file out of the folder. The Starred list stays.
+fn sync_off_inner(app: &AppHandle) {
+    let st = app.state::<State>();
+    let folder = std::mem::take(&mut st.settings.lock().unwrap().sync_dir);
+    let device = {
+        let mut rt = st.sync.lock().unwrap();
+        rt.key = None;
+        rt.state = sync::State::default();
+        rt.error = None;
+        rt.others.clear();
+        rt.last = None;
+        rt.device.clone()
+    };
+    if !folder.is_empty() {
+        sync::remove_mine(&folder, &device);
+    }
+    let dir = data_dir(app);
+    let _ = fs::remove_file(dir.join("sync.key"));
+    let _ = fs::remove_file(dir.join("sync-state.json"));
+    save_settings(app);
+    changed(app);
+}
+
+/// Argon2 takes a moment: off the main thread.
+#[tauri::command]
+async fn sync_setup(app: AppHandle, folder: String, passphrase: String) -> Result<SyncStatus, String> {
+    sync_setup_inner(&app, &folder, &passphrase)
+}
+
+#[tauri::command]
+fn sync_off(app: AppHandle) {
+    sync_off_inner(&app);
+}
+
+#[tauri::command]
+async fn sync_now(app: AppHandle) -> SyncStatus {
+    sync_once(&app);
+    sync_status(app)
+}
+
+/// The system folder picker. The panel stays open behind it.
+#[tauri::command]
+async fn choose_folder(app: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let st = app.state::<State>();
+    st.modal.store(true, Ordering::SeqCst);
+    let picked = app.dialog().file().set_title("Choose a folder to sync through").blocking_pick_folder();
+    st.modal.store(false, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window(PANEL) {
+        let _ = w.set_focus();
+    }
+    picked.and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned())
 }
 
 // ---- Panel, tray and hub ------------------------------------------------------------------------------------------
@@ -745,6 +1002,7 @@ fn build_tray(app: &AppHandle, paused: bool) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_panel(app)))
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -756,7 +1014,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, paste, copy, star, move_star, edit, add_item, delete, clear, set_settings, ask_accessibility,
-            hide_panel, hotkey_recording
+            hide_panel, hotkey_recording, sync_status, sync_setup, sync_off, sync_now, choose_folder
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -769,12 +1027,15 @@ pub fn run() {
             hist.fix_star_order();
             let gone = hist.prune(now_ms(), &settings);
             let paused = settings.paused;
+            let sync_rt = sync_init(&dir, &settings);
             app.manage(State {
                 hist: Mutex::new(hist),
                 settings: Mutex::new(settings),
                 ours: AtomicIsize::new(-1),
                 last_skip: Mutex::new(None),
                 hidden_at: Mutex::new(None),
+                sync: Mutex::new(sync_rt),
+                modal: AtomicBool::new(false),
             });
             delete_media(&handle, &gone);
             if first_run {
@@ -786,6 +1047,7 @@ pub fn run() {
             let h = handle.clone();
             agent::serve(dir.join("agent.sock"), move |cmd, args| agent_call(&h, cmd, args));
             start_watcher(handle.clone());
+            start_sync(handle.clone());
             if first_run {
                 let h = handle.clone();
                 std::thread::spawn(move || {
@@ -797,7 +1059,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            WindowEvent::Focused(false) if window.label() == PANEL => hide(window.app_handle()),
+            WindowEvent::Focused(false)
+                if window.label() == PANEL && !window.app_handle().state::<State>().modal.load(Ordering::SeqCst) =>
+            {
+                hide(window.app_handle())
+            }
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 hide(window.app_handle());

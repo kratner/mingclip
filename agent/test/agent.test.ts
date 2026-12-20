@@ -30,6 +30,7 @@ before(async () => {
           : req.cmd === 'clip.star' ? { ok: true, result: { ...clip, starred: req.args.starred } }
           : req.cmd === 'clip.edit' || req.cmd === 'clip.add' ? { ok: true, result: { ...clip, label: req.args.label ?? '' } }
           : req.cmd === 'clip.move' ? { ok: true, result: { ...clip, starred: true, star: req.args.position } }
+          : req.cmd.startsWith('sync.') ? { ok: true, result: { on: req.cmd !== 'sync.off', folder: '/f', name: 'Mac A', last: 1, error: null, unreadable: 0, others: [{ name: 'Mac B', seen: Date.now() }] } }
           : req.cmd === 'status' ? { ok: true, result: { version: '0.1.0', clips: 1, paused: false } }
           : { ok: true, result: req.cmd.startsWith('clips.') ? [clip] : clip };
         s.write(JSON.stringify(reply) + '\n');
@@ -57,7 +58,8 @@ test('MCP: tools are listed with the right read-only flags and answer', async ()
     assert.deepEqual(tools, {
       mingclip_clips_recent: true, mingclip_clips_search: true, mingclip_clip_get: true,
       mingclip_clips_starred: true, mingclip_clip_star: false, mingclip_clip_move: false, mingclip_clip_edit: false,
-      mingclip_clip_add: false, mingclip_clip_copy: false, mingclip_status: true,
+      mingclip_clip_add: false, mingclip_clip_copy: false, mingclip_sync_status: true, mingclip_sync_setup: false, mingclip_sync_now: false,
+      mingclip_sync_off: false, mingclip_status: true,
     });
     const r = await m.call('mingclip_clips_recent', { limit: 1 });
     assert.equal(r.json[0].text, 'hello world');
@@ -81,4 +83,14 @@ test('CLI: edit, add and move send what the app expects', async () => {
   assert.deepEqual(seen.at(-1), { cmd: 'clip.move', args: { id: 'a1', position: 2 } });
   assert.match(await runCommand(cli, ['starred']), /a1 {2}hello world/);
   assert.deepEqual(seen.at(-1), { cmd: 'clips.starred', args: {} });
+});
+
+test('CLI: sync setup takes the passphrase from the environment, and status names the other computers', async () => {
+  process.env.MINGCLIP_SYNC_PASSPHRASE = 'correct horse';
+  try {
+    const out = await runCommand(cli, ['sync.setup', '--folder', '/f']);
+    assert.deepEqual(seen.at(-1), { cmd: 'sync.setup', args: { folder: '/f', passphrase: 'correct horse' } });
+    assert.match(out, /Other computers: Mac B \(seen just now\)/);
+  } finally { delete process.env.MINGCLIP_SYNC_PASSPHRASE; }
+  assert.equal(await runCommand(cli, ['sync.off']), 'Sync is off.');
 });

@@ -108,3 +108,9 @@ kbd { font: 11px var(--fo-font-mono); padding: 1px 5px; border: 1px solid var(--
 .field.hotkey kbd { font-size: 13px; padding: 2px 8px; min-width: 44px; text-align: center; }
 .field.hotkey kbd.recording { border-color: var(--fo-gold, #c9a227); color: var(--fo-muted); }
 .hint.warn { color: var(--fo-danger, #b91517); }
+
+/* sync */
+.field.sync-folder { gap: 8px; }
+.field.sync-folder span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.field input[type="password"] { padding: 3px 6px; border: 1px solid var(--fo-line); border-radius: var(--fo-radius-sm); background: var(--fo-surface); color: var(--fo-text); width: 190px; }
+.page > .sync-on { margin: 0 14px 4px; }

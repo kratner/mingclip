@@ -29,7 +29,8 @@ const now = Date.now();
 const clip = (o) => ({ files: [], bytes: 20, count: 1, starred: false, star: 0, label: '', edited: false, created: now, used: now, source_name: 'Safari', ...o });
 const snap = {
   version: '0.1.0', hotkey: '⌃⌥V', can_paste: false, skipped: null, media: '/media',
-  settings: { paused: false, keep_text_days: 30, keep_image_days: 7, keep_files_days: 30, max_items: 500, ignore_apps: [], keep_starred_days: 0, hotkey: 'Ctrl+Alt+V' },
+  settings: { paused: false, keep_text_days: 30, keep_image_days: 7, keep_files_days: 30, max_items: 500, ignore_apps: [], keep_starred_days: 0, hotkey: 'Ctrl+Alt+V', sync_dir: '' },
+  sync: { on: false, folder: '', name: 'MacBook Air', last: null, error: null, others: [], unreadable: 0 },
   clips: [
     clip({ id: '1', kind: 'text', text: 'https://fourounces.live/downloads', used: now - 20e3 }),
     clip({ id: '2', kind: 'text', text: 'Thanks for the quick turnaround on this. I\'ll send the signed copy over tomorrow morning, and we can pick up the rest on Monday.', source_name: 'Mail', used: now - 5 * 60e3, html: '<p>x</p>' }),
@@ -64,6 +65,12 @@ window.__TAURI_INTERNALS__ = {
       if (a.settings.hotkey === 'Ctrl+KeyQ') throw "Couldn't use ⌃Q: taken. Another app may already use it.";
       s.settings = a.settings; s.hotkey = a.settings.hotkey === 'Shift+Super+KeyV' ? '⇧⌘V' : s.hotkey;
     }
+    if (cmd === 'choose_folder') { keep(s); return '/Users/k/Library/CloudStorage/GoogleDrive/My Drive'; }
+    if (cmd === 'sync_setup') {
+      if (a.passphrase === 'wrong passphrase') throw "That passphrase doesn't match the one this folder already uses.";
+      s.sync = { ...s.sync, on: true, folder: a.folder, last: Date.now(), others: [{ name: 'Mac mini', seen: Date.now() - 120e3 }] };
+    }
+    if (cmd === 'sync_off') s.sync = { ...S0.sync };
     if (cmd === 'add_item') { const n = { ...S0.clips[0], id: 'n' + Date.now(), text: a.text, label: a.label.trim(), edited: true, source_name: null }; s.clips.unshift(n); ids.push(n.id); renumber(ids, s); }
     keep(s);
     return cmd === 'edit' || cmd === 'add_item' ? 'x' : null;
@@ -204,6 +211,35 @@ for (const scheme of ['light', 'dark']) {
     await page.click('header .icon');
     if ((await page.textContent('.field.hotkey kbd')) !== '⇧⌘V') fail('new hotkey label');
     if (!(await page.$('.field.hotkey .link'))) fail('no Reset link for a changed hotkey');
+    // sync: choose a folder, a passphrase, turn on
+    const on = page.locator('button', { hasText: 'Turn on sync' });
+    if (await on.isEnabled()) fail('turn on enabled with nothing filled in');
+    await page.click('.sync-folder .btn');
+    await page.waitForFunction(() => document.querySelector('.sync-folder span').textContent === 'My Drive');
+    await page.fill('input[type=password]', 'short');
+    if (await on.isEnabled()) fail('turn on enabled with a short passphrase');
+    await page.fill('input[type=password]', 'wrong passphrase');
+    await on.click();
+    await page.waitForSelector('.hint.warn');
+    if (!(await page.textContent('.hint.warn')).includes("doesn't match")) fail('wrong passphrase message');
+    await page.locator('h2', { hasText: 'Sync' }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(out, 'sync-off.png') });
+    await page.fill('input[type=password]', 'correct horse battery');
+    await on.click();
+    await page.waitForTimeout(50);
+    last = await page.evaluate(() => window.__calls.filter((c) => c[0] === 'sync_setup').at(-1));
+    if (last[1].passphrase !== 'correct horse battery' || !last[1].folder.endsWith('My Drive')) fail('sync setup: ' + JSON.stringify(last));
+    await page.reload(); await page.waitForSelector('.row');
+    await page.click('header .icon');
+    await page.waitForSelector('.sync-on');
+    if (!(await page.textContent('.page')).includes('Mac mini (seen 2 min ago)')) fail('other computer not shown');
+    await page.locator('.sync-on').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(out, 'sync-on.png') });
+    // a later settings change mustn't carry a stale sync_dir (the Rust side ignores it, but check what's sent)
+    await page.click('button:has-text("Turn off sync…")');
+    await page.click('button:has-text("Really turn off")');
+    last = await page.evaluate(() => window.__calls.at(-1));
+    if (last[0] !== 'sync_off') fail('turn off: ' + JSON.stringify(last));
   }
   await page.evaluate(() => sessionStorage.clear());
   await page.close();

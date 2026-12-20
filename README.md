@@ -4,6 +4,8 @@ Clipboard history from the menu bar. Everything you copy (text, images, files) i
 and label what you reuse, edit it, and paste something from an hour ago, with or without its formatting. A Four Ounces app; free, MIT
 licence.
 
+- **Sync** (Settings → Sync) shares the Starred list with your other computers through a folder they all sync
+  (Google Drive, iCloud Drive, Dropbox), encrypted with your passphrase. Text items only.
 - **⌃⌥V** opens the panel (change it in Settings → Hotkey). Type to search; ↑↓ to choose.
 - **↵** pastes into the app you were in. **⇧↵** pastes as plain text. **⌘1–9** pastes the first nine.
 - **⌘D** stars a clip: it goes on the **Starred** list (**Tab** switches History ↔ Starred; **⌃Tab** / **⌃⇧Tab** step through All, Text, Images, Files), your list of things
@@ -44,6 +46,9 @@ kit) turns that into a CLI and an MCP server from one list of tools:
 | `clip.edit` | Change a clip's `--label` and/or `--text` (text clips only) |
 | `clip.add` | Add typed-in text to Starred (`mingclip add 1 Main St --label Home`) |
 | `clip.copy` | Put a clip back on the clipboard (`--plain` drops formatting). Never pastes. |
+| `sync.status` | Whether the Starred list syncs, through which folder, the other computers and when each was seen |
+| `sync.setup` | Turn on sync with `--folder`; passphrase in `MINGCLIP_SYNC_PASSPHRASE` (kept out of the process list) |
+| `sync.now` / `sync.off` | Sync now / stop syncing on this computer (its Starred list stays) |
 | `status` | Version, clip count, paused, settings |
 
 ```sh

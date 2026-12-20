@@ -86,6 +86,8 @@ pub struct Settings {
     pub ignore_apps: Vec<String>,
     /// The global shortcut that opens the panel, as an accelerator ("Ctrl+Alt+V", "Super+Shift+KeyV").
     pub hotkey: String,
+    /// The folder the Starred list syncs through (empty = sync off). The passphrase's key is kept apart, in sync.key.
+    pub sync_dir: String,
 }
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+V";
@@ -101,6 +103,7 @@ impl Default for Settings {
             keep_starred_days: 0,
             ignore_apps: vec![],
             hotkey: DEFAULT_HOTKEY.into(),
+            sync_dir: String::new(),
         }
     }
 }
@@ -223,7 +226,7 @@ impl History {
     }
 
     /// Numbers the starred clips 1, 2, 3… in their current order (after one is added, removed or moved).
-    fn renumber(&mut self, order: &[String]) {
+    pub(crate) fn renumber(&mut self, order: &[String]) {
         for c in self.clips.iter_mut() {
             c.star = order.iter().position(|id| *id == c.id).map(|i| i as u32 + 1).unwrap_or(0);
             c.starred = c.star > 0;
