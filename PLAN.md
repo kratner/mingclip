@@ -37,7 +37,7 @@ picker. Free, MIT.
   person adds by bundle id. The panel says "Last copy not kept: <reason>" but never what it was.
 - **Local only:** history in `~/Library/Application Support/live.fourounces.mingclip/` (history.json, media/,
   settings.json; files 0600). No network code at all.
-- **Time limits per kind (defaults):** text 30 days, images 7 days, files 30 days, at most 500 unstarred clips. Starred
+- **Time limits per kind (defaults):** text 30 days, images 7 days, files 30 days, at most 500 unstarred clips (kept, Keith 2026-12-20). Starred
   clips are kept until unstarred by default, or for their own time limit since last used (0.3.0, Keith 2026-12-20:
   "starred items should have separate setting for expiration"). Clear history keeps stars; Clear everything doesn't.
 - **What's on the clipboard at launch isn't captured** (it isn't a new copy).
@@ -47,5 +47,6 @@ picker. Free, MIT.
 - **Agents need the app running:** the CLI/MCP ask the app over its socket and don't read history.json themselves, so
   there's one source of truth and one place the privacy rules apply. `clip.copy` puts a clip on the clipboard but never
   types ⌘V: pasting into an app stays a person's action.
-- **Icon:** clipboard glyph, cream on forest `#2D5E3E` (6.4:1), on the Four Ounces product-icon grid. Provisional.
+- **Icon:** clipboard glyph, cream on forest `#2D5E3E` (6.4:1), on the Four Ounces product-icon grid. Kept
+  (Keith 2026-12-20: "keep the icon and the defaults").
 - **Joins the Four Ounces hub** (kratner/fourounces-hub, client/hub.rs copied as is), with Open / Pause / About / Quit.
