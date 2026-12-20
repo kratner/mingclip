@@ -13,7 +13,8 @@
     "icons": "node scripts/icons.mjs",
     "test": "cd src-tauri && cargo test",
     "test:agent": "cd agent && node --no-warnings --test test/*.test.ts",
-    "shots": "vite build && node scripts/panel-shot.mjs"
+    "shots": "vite build && node scripts/panel-shot.mjs",
+    "promo": "vite build && node scripts/promo-video.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
