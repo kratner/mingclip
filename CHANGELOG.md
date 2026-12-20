@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0 (2026-12-20): M2 polish
+
+- **Preview:** ⌘Y (or → at the end of the search) shows the selected clip in full: long text scrolls, images at
+  their own size, every file path. ↑↓ moves through the list, ↵ pastes, Esc goes back.
+- **Paste as plain text, anywhere:** a second hotkey (⌃⌥⇧V by default; change it or turn it off in Settings →
+  Hotkey) puts what's on the clipboard now back without its formatting and pastes it.
+- **Open at login** (Settings), as a LaunchAgent for this copy of the app.
+- **Ignored apps from a list:** Settings → Never keep copies from shows each app by name; add one from the apps
+  running now or ones clips came from, or type a bundle id.
+- **First-run tour of the keys** (four short cards), shown once; About → Show the tour brings it back.
+
 ## 0.4.0 (2026-12-20)
 
 - **Sync the Starred list between computers.** Settings → Sync: choose a folder your computers all sync (Google

@@ -114,3 +114,26 @@ kbd { font: 11px var(--fo-font-mono); padding: 1px 5px; border: 1px solid var(--
 .field.sync-folder span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .field input[type="password"] { padding: 3px 6px; border: 1px solid var(--fo-line); border-radius: var(--fo-radius-sm); background: var(--fo-surface); color: var(--fo-text); width: 190px; }
 .page > .sync-on { margin: 0 14px 4px; }
+
+/* preview */
+.preview-page, .tour { display: flex; flex-direction: column; overflow: hidden; outline: none; }
+.page header .count-of { margin-left: auto; color: var(--fo-muted); font-size: 11.5px; white-space: nowrap; padding-left: 8px; }
+.page header h1.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.preview-body { flex: 1; min-height: 0; overflow: auto; margin: 10px 14px 0; outline: none; }
+.preview-body pre.full { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.5 var(--fo-font-mono); user-select: text; }
+.preview-body img.full { display: block; max-width: 100%; height: auto; margin: 0 auto; border: 1px solid var(--fo-line); border-radius: var(--fo-radius-sm); }
+.preview-meta { margin: 6px 14px 8px; font-size: 11px; }
+.preview-page footer .spacer, .tour footer .spacer { flex: 1; }
+
+/* tour */
+.tour-body { flex: 1; padding: 6px 18px; font-size: 13.5px; line-height: 1.55; }
+.tour-body kbd { font-size: 12px; }
+
+/* ignored apps */
+.page > .ignore { margin: 0 14px; }
+.ignore-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--fo-line); }
+.ignore-row .name { font-weight: 600; }
+.ignore-row .id { flex: 1; color: var(--fo-muted); font: 11px var(--fo-font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ignore .field { margin-top: 6px; gap: 8px; }
+.ignore select { flex: 1; padding: 3px 6px; border: 1px solid var(--fo-line); border-radius: var(--fo-radius-sm); background: var(--fo-surface); }
+.ignore input.bundle { flex: 1; padding: 4px 6px; border: 1px solid var(--fo-line); border-radius: var(--fo-radius-sm); background: var(--fo-surface); color: var(--fo-text); font: 12px var(--fo-font-mono); }

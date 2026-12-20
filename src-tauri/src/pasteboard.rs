@@ -42,6 +42,28 @@ mod imp {
         Some((id, name))
     }
 
+    /// Apps with a window in the Dock (not background helpers): bundle id and name.
+    pub fn running_apps() -> Vec<(String, String)> {
+        use objc2_app_kit::NSApplicationActivationPolicy;
+        NSWorkspace::sharedWorkspace()
+            .runningApplications()
+            .iter()
+            .filter(|a| a.activationPolicy() == NSApplicationActivationPolicy::Regular)
+            .filter_map(|a| {
+                let id = a.bundleIdentifier()?.to_string();
+                let name = a.localizedName().map(|s| s.to_string()).unwrap_or_else(|| id.clone());
+                Some((id, name))
+            })
+            .collect()
+    }
+
+    /// An installed app's name from its bundle id ("com.apple.Notes" → "Notes"), if it's installed.
+    pub fn app_name(id: &str) -> Option<String> {
+        let url = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(id))?;
+        let name = url.lastPathComponent()?.to_string();
+        Some(name.strip_suffix(".app").unwrap_or(&name).to_string())
+    }
+
     pub fn read() -> Snapshot {
         let pb = pb();
         let types: Vec<String> = pb.types().map(|t| t.iter().map(|s| s.to_string()).collect()).unwrap_or_default();
@@ -160,6 +182,12 @@ mod imp {
     pub fn frontmost() -> Option<(String, String)> {
         None
     }
+    pub fn running_apps() -> Vec<(String, String)> {
+        vec![]
+    }
+    pub fn app_name(_: &str) -> Option<String> {
+        None
+    }
     pub fn read() -> Snapshot {
         Snapshot::default()
     }
@@ -184,3 +212,15 @@ mod imp {
 }
 
 pub use imp::*;
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn running_apps_and_names() {
+        let apps = super::running_apps();
+        assert!(apps.iter().any(|(id, _)| id == "com.apple.finder"), "Finder is always running");
+        assert!(apps.iter().all(|(id, name)| !id.is_empty() && !name.is_empty()));
+        assert_eq!(super::app_name("com.apple.finder").as_deref(), Some("Finder"));
+        assert_eq!(super::app_name("com.example.not-installed"), None);
+    }
+}

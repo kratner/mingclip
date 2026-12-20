@@ -14,7 +14,7 @@ type Clip = {
 };
 type Settings = {
   paused: boolean; keep_text_days: number; keep_image_days: number; keep_files_days: number;
-  max_items: number; ignore_apps: string[]; keep_starred_days: number; hotkey: string; sync_dir: string;
+  max_items: number; ignore_apps: string[]; keep_starred_days: number; hotkey: string; sync_dir: string; plain_hotkey: string;
 };
 type SyncStatus = {
   on: boolean; folder: string; name: string; last: number | null; error: string | null;
@@ -22,9 +22,10 @@ type SyncStatus = {
 };
 type Snapshot = {
   clips: Clip[]; settings: Settings; media: string; version: string; hotkey: string; can_paste: boolean; sync: SyncStatus;
+  plain_hotkey: string; open_at_login: boolean;
   skipped: string | null;
 };
-type View = "list" | "edit" | "settings" | "about";
+type View = "list" | "edit" | "settings" | "about" | "preview" | "tour";
 type Tab = "history" | "starred";
 /// What the editor is editing: a clip by id, or a new item (id null).
 type Editing = { id: string | null };
@@ -64,7 +65,7 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<Kind | "all">("all");
   const [sel, setSel] = useState(0);
-  const [view, setView] = useState<View>("list");
+  const [view, setView] = useState<View>(() => (localStorage.getItem("mingclip.toured") ? "list" : "tour"));
   const [tab, setTabState] = useState<Tab>(() => (localStorage.getItem("mingclip.tab") === "starred" ? "starred" : "history"));
   const [editing, setEditing] = useState<Editing | null>(null);
   // Drag to reorder (Starred): mouse events, not HTML drag-and-drop, so no native drag session starts (one takes
@@ -88,7 +89,7 @@ export default function App() {
       listen("clips:changed", refresh),
       listen("clips:shown", () => {
         refresh();
-        setView((v) => (v === "edit" ? v : "list"));
+        setView((v) => (v === "edit" || v === "tour" ? v : "list"));
         setQuery("");
         setSel(0);
         setTimeout(() => search.current && search.current.focus(), 0);
@@ -208,14 +209,34 @@ export default function App() {
     };
   }, []);
 
+  const backToList = () => { setView("list"); setTimeout(() => search.current && search.current.focus(), 0); };
   const onKey = (e: React.KeyboardEvent) => {
-    if (view === "edit") return; // the editor handles its own keys
+    if (view === "edit" || view === "tour") return; // they handle their own keys
+    if (view === "preview") {
+      const cur = shown[sel];
+      const mod = e.metaKey || e.ctrlKey;
+      if (e.key === "Escape" || e.key === "ArrowLeft" || e.key === " " || (mod && e.key.toLowerCase() === "y")) { e.preventDefault(); backToList(); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); setSel((s) => Math.min(s + 1, shown.length - 1)); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); setSel((s) => Math.max(s - 1, 0)); }
+      else if (e.key === "Enter") { e.preventDefault(); paste(cur, e.shiftKey); }
+      else if (mod && e.key.toLowerCase() === "e" && cur) { e.preventDefault(); openEditor(cur.id); }
+      else if (mod && e.key.toLowerCase() === "d" && cur) { e.preventDefault(); act("star", { id: cur.id, starred: !cur.starred }); }
+      else if (mod && e.key.toLowerCase() === "c" && cur && !(window.getSelection() || "").toString()) {
+        e.preventDefault(); act("copy", { id: cur.id, plain: e.shiftKey }, "Copied.");
+      }
+      return;
+    }
     if (view !== "list") {
       if (e.key === "Escape") setView("list");
       return;
     }
     const cur = shown[sel];
     const mod = e.metaKey || e.ctrlKey;
+    // ⌘Y (or → at the end of the search) previews the selected clip in full
+    const atEnd = !search.current || search.current.selectionStart === query.length;
+    if (cur && (((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") || (e.key === "ArrowRight" && !e.altKey && !e.metaKey && atEnd))) {
+      e.preventDefault(); setView("preview"); return;
+    }
     if (e.key === "Tab" && e.ctrlKey) {
       // ⌃Tab / ⌃⇧Tab: next / previous kind (All, Text, Images, Files), wrapping round
       e.preventDefault();
@@ -306,7 +327,7 @@ export default function App() {
               : !snap.can_paste ? (
                 <button className="link" onClick={() => act("ask_accessibility", {})}>Let MingClip paste for you…</button>
               ) : <span className="keys">
-                {tab === "starred" && canMove ? "↵ paste · ⌘E edit · ⌥↑↓ move · Tab history" : "↵ paste · ⇧↵ plain · ⌘E edit · ⌘D star · Tab starred"}
+                {tab === "starred" && canMove ? "↵ paste · ⌘E edit · ⌥↑↓ move · Tab history" : "↵ paste · ⇧↵ plain · ⌘Y preview · ⌘D star · Tab starred"}
               </span>}
           </footer>
         </>
@@ -329,8 +350,16 @@ export default function App() {
           toast={toast}
         />
       )}
+      {view === "preview" && shown[sel] && (
+        <Preview clip={shown[sel]} index={sel} total={shown.length} media={snap.media} toast={toast} onBack={backToList}
+          onPaste={(plain) => paste(shown[sel], plain)} onEdit={() => openEditor(shown[sel].id)} />
+      )}
+      {view === "preview" && !shown[sel] && <div className="page"><header><button className="link" onClick={backToList}>← Back</button></header></div>}
+      {view === "tour" && (
+        <Tour snap={snap} onDone={() => { localStorage.setItem("mingclip.toured", "1"); backToList(); }} />
+      )}
       {view === "settings" && <SettingsView snap={snap} onBack={() => setView("list")} act={act} />}
-      {view === "about" && <About snap={snap} onBack={() => setView("list")} />}
+      {view === "about" && <About snap={snap} onBack={() => setView("list")} onTour={() => setView("tour")} />}
     </div>
   );
 }
@@ -388,6 +417,88 @@ function Row(p: {
           onClick={(e) => { e.stopPropagation(); p.onStar(); }}>{c.starred ? "★" : "☆"}</button>
         <button className="icon" title="Delete (⌘⌫)" aria-label="Delete" onClick={(e) => { e.stopPropagation(); p.onDelete(); }}>×</button>
       </div>
+    </div>
+  );
+}
+
+/// A clip in full: long text scrolls, an image at its own size (up to the panel), every file path. ↑↓ moves through the
+/// list, ↵ pastes, Esc (or ⌘Y, ←, Space) goes back.
+function Preview(p: {
+  clip: Clip; index: number; total: number; media: string; toast: string | null;
+  onBack: () => void; onPaste: (plain: boolean) => void; onEdit: () => void;
+}) {
+  const c = p.clip;
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (box.current) { box.current.focus(); box.current.scrollTop = 0; } }, [c.id]);
+  let body: React.ReactNode;
+  let meta: string;
+  if (c.kind === "image") {
+    body = <img className="full" src={c.image ? convertFileSrc(`${p.media}/${c.image}`) : ""} alt="" />;
+    meta = `Image · ${c.width}×${c.height} · ${size(c.bytes)}`;
+  } else if (c.kind === "files") {
+    body = <pre className="full">{c.files.join("\n")}</pre>;
+    meta = c.files.length === 1 ? "File" : `${c.files.length} files`;
+  } else {
+    body = <pre className="full">{c.text}</pre>;
+    const lines = c.text.split("\n").length;
+    meta = `${c.text.length.toLocaleString()} characters · ${lines} line${lines === 1 ? "" : "s"}`;
+    if (c.rtf || c.html) meta += " · formatted";
+  }
+  return (
+    <div className="page preview-page">
+      <header>
+        <button className="link" onClick={p.onBack}>← Back</button>
+        <h1 className="ellipsis">{c.label || (c.kind === "image" ? "Image" : c.kind === "files" ? "Files" : "Text")}</h1>
+        <span className="count-of">{p.index + 1} of {p.total}</span>
+      </header>
+      <div className="preview-body" ref={box} tabIndex={-1}>{body}</div>
+      <p className="meta preview-meta">{[meta, c.source_name, ago(c.used)].filter(Boolean).join(" · ")}</p>
+      <footer>
+        {p.toast ? <span className="toast">{p.toast}</span> : <span className="keys">↵ paste · ⇧↵ plain · ↑↓ next · ⌘E edit · Esc back</span>}
+        <span className="spacer" />
+        <button className="btn primary" onClick={() => p.onPaste(false)}>Paste</button>
+      </footer>
+    </div>
+  );
+}
+
+/// The first-run tour of the keys. Shown once (and from About); Esc or Skip ends it.
+function Tour(p: { snap: Snapshot; onDone: () => void }) {
+  const [step, setStep] = useState(0);
+  const steps: { title: string; body: React.ReactNode }[] = [
+    { title: "Welcome to MingClip", body: <>
+      <p>Everything you copy, kept and searchable, from the menu bar.</p>
+      <p>Open it from anywhere with <kbd>{p.snap.hotkey}</kbd>. Start typing to search.</p></> },
+    { title: "Paste", body: <>
+      <p><kbd>↑</kbd> <kbd>↓</kbd> choose, <kbd>↵</kbd> pastes into the app you were in, <kbd>⇧↵</kbd> pastes as plain text.{" "}
+        <kbd>⌘1</kbd>–<kbd>⌘9</kbd> paste the first nine.</p>
+      {p.snap.plain_hotkey && <p><kbd>{p.snap.plain_hotkey}</kbd> anywhere pastes what's on the clipboard now as plain text.</p>}
+      {!p.snap.can_paste && <p className="hint">To paste for you, MingClip needs Accessibility. Until then ↵ copies and you press ⌘V.</p>}</> },
+    { title: "Star what you use often", body: <>
+      <p><kbd>⌘D</kbd> stars a clip. <kbd>Tab</kbd> switches to the Starred list, kept until you unstar it.</p>
+      <p>Drag rows (or <kbd>⌥↑</kbd> <kbd>⌥↓</kbd>) to set its order. <kbd>⌘E</kbd> edits a label and text; <kbd>⌘N</kbd> adds an item you type.</p></> },
+    { title: "Find and look closer", body: <>
+      <p><kbd>⌃Tab</kbd> and <kbd>⌃⇧Tab</kbd> step through All, Text, Images and Files.</p>
+      <p><kbd>⌘Y</kbd> (or <kbd>→</kbd>) shows a clip in full. <kbd>⌘,</kbd> opens Settings: keep times, hotkeys, open at login, sync.</p></> },
+  ];
+  const last = step === steps.length - 1;
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") { e.preventDefault(); p.onDone(); }
+    else if (e.key === "ArrowRight" || e.key === "Enter") { e.preventDefault(); if (last) p.onDone(); else setStep(step + 1); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); setStep(Math.max(0, step - 1)); }
+  };
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { box.current && box.current.focus(); }, []);
+  return (
+    <div className="page tour" onKeyDown={onKey} ref={box} tabIndex={-1}>
+      <header><h1>{steps[step].title}</h1><span className="count-of">{step + 1} of {steps.length}</span></header>
+      <div className="tour-body">{steps[step].body}</div>
+      <footer>
+        <button className="link" onClick={p.onDone}>Skip</button>
+        <span className="spacer" />
+        {step > 0 && <button className="btn" onClick={() => setStep(step - 1)}>Back</button>}
+        <button className="btn primary" onClick={() => (last ? p.onDone() : setStep(step + 1))}>{last ? "Done" : "Next"}</button>
+      </footer>
     </div>
   );
 }
@@ -464,6 +575,7 @@ function Editor(p: {
 
 const DAY_CHOICES = [1, 7, 30, 90, 365, 0];
 const DEFAULT_HOTKEY = "Ctrl+Alt+V";
+const DEFAULT_PLAIN_HOTKEY = "Ctrl+Alt+Shift+V";
 
 /// The keys a keydown names, as an accelerator the Rust side registers: "Ctrl+Alt+KeyV".
 function accelerator(e: KeyboardEvent): string {
@@ -477,7 +589,10 @@ function accelerator(e: KeyboardEvent): string {
 }
 
 /// Click Change, press the new keys. The current hotkey is off while recording, so pressing it doesn't close the panel.
-function HotkeyField(p: { label: string; current: string; onSave: (accel: string) => Promise<string | null> }) {
+function HotkeyField(p: {
+  name: string; label: string; current: string; fallback: string; canTurnOff?: boolean;
+  onSave: (accel: string) => Promise<string | null>;
+}) {
   const [rec, setRec] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   useEffect(() => {
@@ -502,11 +617,13 @@ function HotkeyField(p: { label: string; current: string; onSave: (accel: string
   return (
     <>
       <div className="field hotkey">
-        <span>Open MingClip</span>
-        <kbd className={rec ? "recording" : ""}>{rec ? "Press keys…" : p.label}</kbd>
+        <span>{p.name}</span>
+        <kbd className={rec ? "recording" : ""}>{rec ? "Press keys…" : p.label || "Off"}</kbd>
         <button className="btn" onClick={() => { setMsg(null); setRec(!rec); }}>{rec ? "Cancel" : "Change"}</button>
-        {!rec && p.current !== DEFAULT_HOTKEY &&
-          <button className="link" onClick={() => p.onSave(DEFAULT_HOTKEY).then(setMsg)}>Reset</button>}
+        {!rec && p.canTurnOff && p.current !== "" &&
+          <button className="link" onClick={() => p.onSave("").then(setMsg)}>Off</button>}
+        {!rec && p.current !== p.fallback && !(p.canTurnOff && p.current !== "") &&
+          <button className="link" onClick={() => p.onSave(p.fallback).then(setMsg)}>Reset</button>}
       </div>
       {(rec || msg) && <p className={"hint" + (msg ? " warn" : "")}>{msg || "Hold ⌃, ⌥ or ⌘ and press a key. Esc cancels."}</p>}
     </>
@@ -515,14 +632,13 @@ function HotkeyField(p: { label: string; current: string; onSave: (accel: string
 
 function SettingsView(p: { snap: Snapshot; onBack: () => void; act: (c: string, a: Record<string, unknown>, d?: string) => void }) {
   const [s, setS] = useState<Settings>(p.snap.settings);
-  const [apps, setApps] = useState(p.snap.settings.ignore_apps.join("\n"));
   const [confirm, setConfirm] = useState(false);
   const save = (next: Settings) => { setS(next); p.act("set_settings", { settings: next }); };
   // A hotkey macOS won't take isn't saved: say why and keep the old one.
-  const saveHotkey = async (hotkey: string): Promise<string | null> => {
+  const saveKeys = (key: "hotkey" | "plain_hotkey") => async (accel: string): Promise<string | null> => {
     try {
-      await invoke("set_settings", { settings: { ...s, hotkey } });
-      setS({ ...s, hotkey });
+      await invoke("set_settings", { settings: { ...s, [key]: accel } });
+      setS({ ...s, [key]: accel });
       return null;
     } catch (e) {
       return String(e);
@@ -546,8 +662,17 @@ function SettingsView(p: { snap: Snapshot; onBack: () => void; act: (c: string, 
         <input type="checkbox" checked={s.paused} onChange={(e) => save({ ...s, paused: e.target.checked })} />
         Pause capture (nothing new is kept)
       </label>
+      <label className="check">
+        <input type="checkbox" checked={p.snap.open_at_login}
+          onChange={(e) => p.act("set_open_at_login", { on: e.target.checked })} />
+        Open at login
+      </label>
       <h2>Hotkey</h2>
-      <HotkeyField label={p.snap.hotkey} current={s.hotkey} onSave={saveHotkey} />
+      <HotkeyField name="Open MingClip" label={p.snap.hotkey} current={s.hotkey} fallback={DEFAULT_HOTKEY}
+        onSave={saveKeys("hotkey")} />
+      <HotkeyField name="Paste as plain text" label={p.snap.plain_hotkey} current={s.plain_hotkey}
+        fallback={DEFAULT_PLAIN_HOTKEY} canTurnOff onSave={saveKeys("plain_hotkey")} />
+      <p className="hint">Paste as plain text works anywhere: it pastes what's on the clipboard now, without its formatting.</p>
       <h2>Keep</h2>
       {days("keep_text_days", "Text")}
       {days("keep_image_days", "Images")}
@@ -567,17 +692,50 @@ function SettingsView(p: { snap: Snapshot; onBack: () => void; act: (c: string, 
       <h2>Never keep copies from</h2>
       <p className="hint">
         Password managers (1Password, Bitwarden, Keychain, Passwords, KeePassXC, LastPass, Dashlane and others) and
-        anything an app marks as concealed or transient are never kept. Add more apps by bundle id, one per line.
+        anything an app marks as concealed or transient are never kept. Add more apps here.
       </p>
-      <textarea value={apps} onChange={(e) => setApps(e.target.value)} rows={3} spellCheck={false}
-        placeholder="com.example.app"
-        onBlur={() => save({ ...s, ignore_apps: apps.split(/\s+/).filter(Boolean) })} />
+      <IgnoreApps ids={s.ignore_apps} onChange={(ids) => save({ ...s, ignore_apps: ids })} />
       <h2>History</h2>
       <div className="buttons">
         <button onClick={() => p.act("clear", { keep_starred: true }, "History cleared. Starred clips kept.")}>Clear history</button>
         {confirm
           ? <button className="danger" onClick={() => { setConfirm(false); p.act("clear", { keep_starred: false }, "Everything cleared."); }}>Really clear starred too</button>
           : <button onClick={() => setConfirm(true)}>Clear everything…</button>}
+      </div>
+    </div>
+  );
+}
+
+type AppInfo = { id: string; name: string };
+
+/// The apps whose copies are never kept: pick from the apps running now or ones clips came from, or type a bundle id.
+function IgnoreApps(p: { ids: string[]; onChange: (ids: string[]) => void }) {
+  const [info, setInfo] = useState<{ choices: AppInfo[]; names: Record<string, string> }>({ choices: [], names: {} });
+  const [typed, setTyped] = useState("");
+  const load = useCallback(() => { invoke<{ choices: AppInfo[]; names: Record<string, string> }>("apps").then(setInfo).catch(() => {}); }, []);
+  useEffect(load, [p.ids.join(" ")]);
+  const add = (id: string) => { const v = id.trim(); if (v && !p.ids.includes(v)) p.onChange([...p.ids, v]); };
+  return (
+    <div className="ignore">
+      {p.ids.length === 0 && <p className="hint">None added.</p>}
+      {p.ids.map((id) => (
+        <div className="ignore-row" key={id}>
+          <span className="name">{info.names[id] || id}</span>
+          <span className="id">{info.names[id] && info.names[id] !== id ? id : ""}</span>
+          <button className="icon" aria-label={`Stop ignoring ${info.names[id] || id}`} title="Remove"
+            onClick={() => p.onChange(p.ids.filter((x) => x !== id))}>×</button>
+        </div>
+      ))}
+      <div className="field">
+        <select value="" onChange={(e) => add(e.target.value)} aria-label="Add an app">
+          <option value="">Add an app…</option>
+          {info.choices.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+      </div>
+      <div className="field">
+        <input className="bundle" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="or a bundle id: com.example.app"
+          spellCheck={false} onKeyDown={(e) => { if (e.key === "Enter") { add(typed); setTyped(""); } }} />
+        <button className="btn" disabled={!typed.trim()} onClick={() => { add(typed); setTyped(""); }}>Add</button>
       </div>
     </div>
   );
@@ -658,7 +816,7 @@ function SyncSection(p: { sync: SyncStatus }) {
   );
 }
 
-function About(p: { snap: Snapshot; onBack: () => void }) {
+function About(p: { snap: Snapshot; onBack: () => void; onTour: () => void }) {
   return (
     <div className="page">
       <header><button className="link" onClick={p.onBack}>← Back</button><h1>About MingClip</h1></header>
@@ -669,6 +827,7 @@ function About(p: { snap: Snapshot; onBack: () => void }) {
         drag it to (or ⌥↑↓). ⌃Tab and ⌃⇧Tab step through All, Text, Images and Files. ⌘E edits a clip's label and text; + New (⌘N) adds an item you type in.</p>
       <p>Your history stays on this computer. Copies from password managers, and anything marked concealed or
         transient, are never kept.</p>
+      <p><button className="link" onClick={p.onTour}>Show the tour of the keys</button></p>
       <p className="hint">fourounces.live</p>
     </div>
   );

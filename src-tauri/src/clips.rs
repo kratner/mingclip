@@ -88,9 +88,12 @@ pub struct Settings {
     pub hotkey: String,
     /// The folder the Starred list syncs through (empty = sync off). The passphrase's key is kept apart, in sync.key.
     pub sync_dir: String,
+    /// The global shortcut that pastes what's on the clipboard now as plain text (empty = off).
+    pub plain_hotkey: String,
 }
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+V";
+pub const DEFAULT_PLAIN_HOTKEY: &str = "Ctrl+Alt+Shift+V";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -104,6 +107,7 @@ impl Default for Settings {
             ignore_apps: vec![],
             hotkey: DEFAULT_HOTKEY.into(),
             sync_dir: String::new(),
+            plain_hotkey: DEFAULT_PLAIN_HOTKEY.into(),
         }
     }
 }
@@ -649,6 +653,8 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"paused":false,"keep_text_days":30,"max_items":500}"#).unwrap();
         assert_eq!(s.hotkey, DEFAULT_HOTKEY);
         assert_eq!(s.keep_starred_days, 0);
+        assert_eq!(s.plain_hotkey, DEFAULT_PLAIN_HOTKEY);
+        assert_eq!(s.sync_dir, "");
     }
 
     #[test]

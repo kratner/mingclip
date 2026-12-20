@@ -29,7 +29,8 @@ const now = Date.now();
 const clip = (o) => ({ files: [], bytes: 20, count: 1, starred: false, star: 0, label: '', edited: false, created: now, used: now, source_name: 'Safari', ...o });
 const snap = {
   version: '0.1.0', hotkey: '⌃⌥V', can_paste: false, skipped: null, media: '/media',
-  settings: { paused: false, keep_text_days: 30, keep_image_days: 7, keep_files_days: 30, max_items: 500, ignore_apps: [], keep_starred_days: 0, hotkey: 'Ctrl+Alt+V', sync_dir: '' },
+  settings: { paused: false, keep_text_days: 30, keep_image_days: 7, keep_files_days: 30, max_items: 500, ignore_apps: ['com.example.secret'], keep_starred_days: 0, hotkey: 'Ctrl+Alt+V', sync_dir: '', plain_hotkey: 'Ctrl+Alt+Shift+V' },
+  plain_hotkey: '⌃⌥⇧V', open_at_login: false,
   sync: { on: false, folder: '', name: 'MacBook Air', last: null, error: null, others: [], unreadable: 0 },
   clips: [
     clip({ id: '1', kind: 'text', text: 'https://fourounces.live/downloads', used: now - 20e3 }),
@@ -44,6 +45,7 @@ const snap = {
 };
 
 const mock = `
+localStorage.setItem('mingclip.toured', '1');
 const S0 = ${JSON.stringify(snap)};
 const load = () => JSON.parse(sessionStorage.getItem('snap') || JSON.stringify(S0));
 const keep = (s) => sessionStorage.setItem('snap', JSON.stringify(s));
@@ -65,6 +67,8 @@ window.__TAURI_INTERNALS__ = {
       if (a.settings.hotkey === 'Ctrl+KeyQ') throw "Couldn't use ⌃Q: taken. Another app may already use it.";
       s.settings = a.settings; s.hotkey = a.settings.hotkey === 'Shift+Super+KeyV' ? '⇧⌘V' : s.hotkey;
     }
+    if (cmd === 'apps') return { choices: [{ id: 'com.apple.Notes', name: 'Notes' }, { id: 'com.tinyspeck.slackmacgap', name: 'Slack' }], names: { 'com.example.secret': 'Secret App' } };
+    if (cmd === 'set_open_at_login') { s.open_at_login = a.on; keep(s); return a.on; }
     if (cmd === 'choose_folder') { keep(s); return '/Users/k/Library/CloudStorage/GoogleDrive/My Drive'; }
     if (cmd === 'sync_setup') {
       if (a.passphrase === 'wrong passphrase') throw "That passphrase doesn't match the one this folder already uses.";
@@ -90,6 +94,26 @@ for (const scheme of ['light', 'dark']) {
   await page.waitForSelector('.row');
   await page.keyboard.press('ArrowDown');
   await page.screenshot({ path: path.join(out, `history-${scheme}.png`) });
+  if (scheme === 'light') {
+    // ⌘Y previews the selected clip in full; ↓ moves on; Esc goes back to the search
+    await page.keyboard.press('Meta+y');
+    await page.waitForSelector('.preview-body pre.full');
+    if (!(await page.textContent('.preview-body pre.full')).includes('pick up the rest on Monday.')) fail('preview text not whole');
+    if ((await page.textContent('.count-of')) !== '2 of 8') fail('preview position');
+    await page.screenshot({ path: path.join(out, 'preview-text.png') });
+    await page.keyboard.press('ArrowDown');
+    await page.waitForSelector('.preview-body img.full');
+    await page.screenshot({ path: path.join(out, 'preview-image.png') });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.row');
+    if (!(await page.evaluate(() => document.activeElement && document.activeElement.classList.contains('search')))) fail('search not focused after preview');
+    // → at the end of the search opens it too
+    await page.keyboard.press('ArrowRight');
+    if (!(await page.$('.preview-page'))) fail('arrow-right did not preview');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowDown');
+  }
   await page.keyboard.press('Tab');
   await page.waitForSelector('.row .grip');
   await page.screenshot({ path: path.join(out, `starred-${scheme}.png`) });
@@ -240,8 +264,48 @@ for (const scheme of ['light', 'dark']) {
     await page.click('button:has-text("Really turn off")');
     last = await page.evaluate(() => window.__calls.at(-1));
     if (last[0] !== 'sync_off') fail('turn off: ' + JSON.stringify(last));
+    // open at login
+    await page.locator('label.check', { hasText: 'Open at login' }).locator('input').click();
+    last = await page.evaluate(() => window.__calls.at(-1));
+    if (JSON.stringify(last) !== JSON.stringify(['set_open_at_login', { on: true }])) fail('open at login: ' + JSON.stringify(last));
+    // the plain-text hotkey shows, and can be turned off
+    const plainRow = page.locator('.field.hotkey', { hasText: 'Paste as plain text' });
+    if ((await plainRow.locator('kbd').textContent()) !== '⌃⌥⇧V') fail('plain hotkey label');
+    await plainRow.locator('button.link', { hasText: 'Off' }).click();
+    await page.waitForTimeout(50);
+    last = await page.evaluate(() => window.__calls.filter((c) => c[0] === 'set_settings').at(-1));
+    if (last[1].settings.plain_hotkey !== '') fail('plain hotkey off: ' + JSON.stringify(last));
+    if (!(await plainRow.locator('button.link', { hasText: 'Reset' }).count())) fail('no way back on for the plain hotkey');
+    // ignored apps: named, picked from a list, or typed
+    if (!(await page.textContent('.ignore-row .name')).includes('Secret App')) fail('ignored app not named');
+    await page.selectOption('.ignore select', 'com.apple.Notes');
+    last = await page.evaluate(() => window.__calls.filter((c) => c[0] === 'set_settings').at(-1));
+    if (JSON.stringify(last[1].settings.ignore_apps) !== JSON.stringify(['com.example.secret', 'com.apple.Notes'])) fail('pick app: ' + JSON.stringify(last[1].settings.ignore_apps));
+    await page.fill('.ignore input.bundle', 'com.example.typed');
+    await page.keyboard.press('Enter');
+    last = await page.evaluate(() => window.__calls.filter((c) => c[0] === 'set_settings').at(-1));
+    if (!last[1].settings.ignore_apps.includes('com.example.typed')) fail('typed bundle id');
+    await page.locator('.ignore').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(out, 'ignore-apps.png') });
+    await page.click('header .link');
+    await page.waitForSelector('.row');
   }
   await page.evaluate(() => sessionStorage.clear());
+  await page.close();
+}
+// the first-run tour: shown once, then the list
+{
+  const page = await browser.newPage({ viewport: { width: 380, height: 540 }, deviceScaleFactor: 2 });
+  page.on('pageerror', (e) => fail('page error: ' + e.message));
+  await page.addInitScript(mock);
+  await page.addInitScript(() => localStorage.removeItem('mingclip.toured'));
+  await page.goto(url);
+  await page.waitForSelector('.tour');
+  const titles = [];
+  for (let k = 0; k < 4; k++) { titles.push(await page.textContent('.tour h1')); if (k === 1) await page.screenshot({ path: path.join(out, 'tour.png') }); await page.keyboard.press('Enter'); }
+  if (titles[0] !== 'Welcome to MingClip' || titles.length !== 4) fail('tour steps: ' + titles);
+  await page.waitForSelector('.row');
+  if ((await page.evaluate(() => localStorage.getItem('mingclip.toured'))) !== '1') fail('tour not remembered');
   await page.close();
 }
 await browser.close();

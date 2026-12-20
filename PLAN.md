@@ -19,7 +19,7 @@ picker. Free, MIT.
   Every clip has a label and an editor (⌘E): label for all, text for text clips (edited text is plain; editing into
   another clip's text merges the two). + New (⌘N) adds typed-in text, starred. Agent: `clips.starred`, `clip.star`
   (`clip.pin` kept), `clip.move`, `clip.edit`, `clip.add`.
-- **M2 Polish.** Open at login toggle; a preview pane for long text and big images;
+- **M2 Polish (v0.5.0, 2026-12-20, Keith: "start M2").** Open at login toggle; a preview pane for long text and big images;
   "paste plain text" for whatever is on the clipboard now (a hotkey of its own); ignore-app picker from running apps
   instead of typing bundle ids; first-run tour of the keys.
 - **M3 Windows.** Same app in the tray: clipboard sequence number watcher, honour `ExcludeClipboardContentFromMonitorProcessing`

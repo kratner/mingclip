@@ -6,6 +6,7 @@ licence.
 
 - **Sync** (Settings → Sync) shares the Starred list with your other computers through a folder they all sync
   (Google Drive, iCloud Drive, Dropbox), encrypted with your passphrase. Text items only.
+- **⌘Y** previews a clip in full. **⌃⌥⇧V** anywhere pastes what's on the clipboard as plain text (Settings → Hotkey).
 - **⌃⌥V** opens the panel (change it in Settings → Hotkey). Type to search; ↑↓ to choose.
 - **↵** pastes into the app you were in. **⇧↵** pastes as plain text. **⌘1–9** pastes the first nine.
 - **⌘D** stars a clip: it goes on the **Starred** list (**Tab** switches History ↔ Starred; **⌃Tab** / **⌃⇧Tab** step through All, Text, Images, Files), your list of things

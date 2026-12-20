@@ -1,6 +1,6 @@
 [package]
 name = "mingclip"
-version = "0.4.0"
+version = "0.5.0"
 description = "Clipboard history from the menu bar: search, pin, paste as plain text."
 authors = ["Keith Ratner <keith@fourounces.live>"]
 license = "MIT"
@@ -26,6 +26,7 @@ chacha20poly1305 = "0.11.0"
 argon2 = "0.6.0"
 base64 = "0.23.1"
 tauri-plugin-dialog = "2.9.0"
+tauri-plugin-autostart = "2.7.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

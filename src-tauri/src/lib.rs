@@ -410,6 +410,9 @@ struct Snapshot {
     hotkey: String,
     can_paste: bool,
     sync: SyncStatus,
+    /// The plain-text hotkey as a Mac shows it, or empty when it's off.
+    plain_hotkey: String,
+    open_at_login: bool,
     /// Why the last copy wasn't kept, if it was in the last 10 seconds.
     skipped: Option<String>,
 }
@@ -424,6 +427,11 @@ fn snapshot(app: AppHandle) -> Snapshot {
         clips: st.hist.lock().unwrap().clips.clone(),
         hotkey: hotkey_label(&settings.hotkey),
         sync: sync_status(app.clone()),
+        plain_hotkey: if settings.plain_hotkey.is_empty() { String::new() } else { hotkey_label(&settings.plain_hotkey) },
+        open_at_login: {
+            use tauri_plugin_autostart::ManagerExt;
+            app.autolaunch().is_enabled().unwrap_or(false)
+        },
         settings,
         media: media_dir(&app).to_string_lossy().into_owned(),
         version: env!("CARGO_PKG_VERSION"),
@@ -503,8 +511,16 @@ fn set_settings(app: AppHandle, mut settings: Settings) -> Result<(), String> {
     // the sync folder changes only through sync_setup / sync_off (the panel's copy may be out of date)
     settings.sync_dir = st.settings.lock().unwrap().sync_dir.clone();
     let old = st.settings.lock().unwrap().hotkey.clone();
+    if !settings.plain_hotkey.is_empty() && same_keys(&settings.plain_hotkey, &settings.hotkey) {
+        return Err("Those keys already open MingClip. Pick different ones.".into());
+    }
     if settings.hotkey != old {
-        change_hotkey(&app, &old, &settings.hotkey)?;
+        swap_shortcut(&app, &old, &settings.hotkey)?;
+        set_open_label(&app, &hotkey_label(&settings.hotkey));
+    }
+    let old_plain = st.settings.lock().unwrap().plain_hotkey.clone();
+    if settings.plain_hotkey != old_plain {
+        swap_shortcut(&app, &old_plain, &settings.plain_hotkey)?;
     }
     *st.settings.lock().unwrap() = settings.clone();
     let gone = st.hist.lock().unwrap().prune(now_ms(), &settings);
@@ -516,27 +532,68 @@ fn set_settings(app: AppHandle, mut settings: Settings) -> Result<(), String> {
     Ok(())
 }
 
-fn change_hotkey(app: &AppHandle, old: &str, new: &str) -> Result<(), String> {
+/// Moves a global shortcut from `old` to `new` (either may be empty = none). If macOS won't take `new`, `old` stays.
+fn swap_shortcut(app: &AppHandle, old: &str, new: &str) -> Result<(), String> {
     let gs = app.global_shortcut();
-    let label = hotkey_label(new);
-    let _ = gs.unregister(old);
-    if let Err(e) = gs.register(new) {
-        let _ = gs.register(old);
-        return Err(format!("Couldn't use {label}: {e}. Another app may already use it."));
+    if !old.is_empty() {
+        let _ = gs.unregister(old);
     }
-    set_open_label(app, &label);
+    if new.is_empty() {
+        return Ok(());
+    }
+    if let Err(e) = gs.register(new) {
+        if !old.is_empty() {
+            let _ = gs.register(old);
+        }
+        return Err(format!("Couldn't use {}: {e}. Another app may already use it.", hotkey_label(new)));
+    }
     Ok(())
+}
+
+fn keys_id(accel: &str) -> Option<u32> {
+    accel.parse::<tauri_plugin_global_shortcut::Shortcut>().ok().map(|k| k.id())
+}
+
+fn same_keys(a: &str, b: &str) -> bool {
+    keys_id(a).is_some() && keys_id(a) == keys_id(b)
+}
+
+/// Both hotkeys: (open the panel, paste plain text).
+fn hotkeys(app: &AppHandle) -> (String, String) {
+    let s = app.state::<State>().settings.lock().unwrap().clone();
+    (s.hotkey, s.plain_hotkey)
+}
+
+/// The plain-text hotkey: whatever text is on the clipboard now goes back on it without formatting and is pasted
+/// (⌘V into the app in front, with Accessibility; without it, the clipboard is plain and the person presses ⌘V).
+/// Files and images are left alone.
+fn paste_plain_now(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let snap = pasteboard::read();
+        if !snap.files.is_empty() {
+            return;
+        }
+        let Some(text) = snap.text.filter(|t| !t.is_empty()) else { return };
+        let st = app.state::<State>();
+        st.ours.store(pasteboard::write_text(&text, None, None), Ordering::SeqCst);
+        // let go of the hotkey's own keys first, or the app sees ⌃⌥⇧⌘V
+        std::thread::sleep(Duration::from_millis(150));
+        pasteboard::send_paste();
+    });
 }
 
 /// The panel turns the hotkey off while it records a new one, so pressing the current keys doesn't close it.
 #[tauri::command]
 fn hotkey_recording(app: AppHandle, active: bool) {
-    let hk = app.state::<State>().settings.lock().unwrap().hotkey.clone();
+    let (open, plain) = hotkeys(&app);
     let gs = app.global_shortcut();
-    if active {
-        let _ = gs.unregister(hk.as_str());
-    } else if !gs.is_registered(hk.as_str()) {
-        let _ = gs.register(hk.as_str());
+    for hk in [open, plain].iter().filter(|h| !h.is_empty()) {
+        if active {
+            let _ = gs.unregister(hk.as_str());
+        } else if !gs.is_registered(hk.as_str()) {
+            let _ = gs.register(hk.as_str());
+        }
     }
 }
 
@@ -550,6 +607,12 @@ fn register_hotkey(app: &AppHandle) {
         if hk != clips::DEFAULT_HOTKEY && gs.register(clips::DEFAULT_HOTKEY).is_ok() {
             st.settings.lock().unwrap().hotkey = clips::DEFAULT_HOTKEY.into();
             save_settings(app);
+        }
+    }
+    let plain = st.settings.lock().unwrap().plain_hotkey.clone();
+    if !plain.is_empty() {
+        if let Err(e) = gs.register(plain.as_str()) {
+            eprintln!("MingClip: couldn't register {plain}: {e}");
         }
     }
 }
@@ -580,6 +643,52 @@ fn ask_accessibility() -> bool {
 #[tauri::command]
 fn hide_panel(app: AppHandle) {
     hide(&app);
+}
+
+/// Open at login: a LaunchAgent pointing at this copy of the app. Returns whether it's on now.
+#[tauri::command]
+fn set_open_at_login(app: AppHandle, on: bool) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let al = app.autolaunch();
+    if on { al.enable() } else { al.disable() }.map_err(|e| format!("Couldn't change open at login: {e}"))?;
+    let now = al.is_enabled().unwrap_or(on);
+    changed(&app);
+    Ok(now)
+}
+
+#[derive(Serialize)]
+struct AppInfo {
+    id: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct Apps {
+    /// Apps to choose from: the ones running now and the ones clips were copied from, by name, not already ignored.
+    choices: Vec<AppInfo>,
+    /// Names for the ignored bundle ids (the id itself when the app isn't installed).
+    names: std::collections::HashMap<String, String>,
+}
+
+#[tauri::command]
+fn apps(app: AppHandle) -> Apps {
+    let st = app.state::<State>();
+    let ignored = st.settings.lock().unwrap().ignore_apps.clone();
+    let mut seen: std::collections::BTreeMap<String, String> = pasteboard::running_apps().into_iter().collect();
+    for c in st.hist.lock().unwrap().clips.iter() {
+        if let (Some(id), Some(name)) = (&c.source, &c.source_name) {
+            seen.entry(id.clone()).or_insert_with(|| name.clone());
+        }
+    }
+    let ours = app.config().identifier.clone();
+    let mut choices: Vec<AppInfo> = seen
+        .into_iter()
+        .filter(|(id, _)| *id != ours && !ignored.contains(id))
+        .map(|(id, name)| AppInfo { id, name })
+        .collect();
+    choices.sort_by_key(|a| a.name.to_lowercase());
+    let names = ignored.iter().map(|id| (id.clone(), pasteboard::app_name(id).unwrap_or_else(|| id.clone()))).collect();
+    Apps { choices, names }
 }
 
 // ---- Sync (the Starred list, between computers, through a folder) --------------------------------------------------
@@ -1003,18 +1112,24 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_panel(app)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        toggle(app, None);
+                        let plain = hotkeys(app).1;
+                        if !plain.is_empty() && keys_id(&plain) == Some(shortcut.id()) {
+                            paste_plain_now(app);
+                        } else {
+                            toggle(app, None);
+                        }
                     }
                 })
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
             snapshot, paste, copy, star, move_star, edit, add_item, delete, clear, set_settings, ask_accessibility,
-            hide_panel, hotkey_recording, sync_status, sync_setup, sync_off, sync_now, choose_folder
+            hide_panel, hotkey_recording, set_open_at_login, apps, sync_status, sync_setup, sync_off, sync_now, choose_folder
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
