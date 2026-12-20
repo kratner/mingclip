@@ -308,6 +308,22 @@ for (const scheme of ['light', 'dark']) {
   if ((await page.evaluate(() => localStorage.getItem('mingclip.toured'))) !== '1') fail('tour not remembered');
   await page.close();
 }
+// Windows: the panel names the keys (Ctrl, Alt, Shift) instead of the Mac symbols
+{
+  const page = await browser.newPage({ viewport: { width: 380, height: 540 }, deviceScaleFactor: 2,
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 Edg/140.0' });
+  page.on('pageerror', (e) => fail('page error: ' + e.message));
+  await page.addInitScript(mock);
+  await page.addInitScript((s) => sessionStorage.setItem('snap', JSON.stringify({ ...s, can_paste: true, hotkey: 'Ctrl+Alt+V' })), snap);
+  await page.goto(url);
+  await page.waitForSelector('.row');
+  const keys = await page.textContent('footer');
+  if (!keys.includes('Shift+↵ plain') || !keys.includes('Ctrl+Y preview')) fail('windows footer: ' + keys);
+  const all = await page.evaluate(() => document.body.innerText + [...document.querySelectorAll('[title]')].map((e) => e.title).join(' '));
+  if (/[⌃⌥⇧⌘]/.test(all)) fail('mac symbol on windows: ' + all.match(/.{0,20}[⌃⌥⇧⌘].{0,20}/)[0]);
+  await page.screenshot({ path: path.join(out, 'windows.png') });
+  await page.close();
+}
 await browser.close();
 server.close();
 console.log(`wrote ${out}`);

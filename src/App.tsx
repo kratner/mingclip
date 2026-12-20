@@ -5,6 +5,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+/// Windows has no ⌘ ⌥ ⇧ ⌃ symbols on its keys: there the panel names them (⌘ is Ctrl, as the key handlers read it).
+export const WIN = typeof navigator !== "undefined" && /Windows/.test(navigator.userAgent);
+export const k = (s: string) => !WIN ? s : s
+  .replace(/Hold ⌃, ⌥ or ⌘/g, "Hold Ctrl, Alt or Win")
+  .replace(/⇧-click/g, "Shift-click")
+  .replace(/⌘⌫/g, "Ctrl+Backspace")
+  .replace(/the menu bar/g, "the tray")
+  .replace(/[⌃⌥⇧⌘]/g, (c) => ({ "⌃": "Ctrl+", "⌥": "Alt+", "⇧": "Shift+", "⌘": "Ctrl+" })[c]!);
+
+
 type Kind = "text" | "image" | "files";
 type Clip = {
   id: string; kind: Kind; text: string; files: string[]; image?: string | null; thumb?: string | null;
@@ -132,7 +142,7 @@ export default function App() {
     if (!c) return;
     try {
       const how = await invoke<string>("paste", { id: c.id, plain });
-      if (how === "copied") setToast("Copied. Press ⌘V to paste.");
+      if (how === "copied") setToast(k("Copied. Press ⌘V to paste."));
     } catch (e) {
       setToast(String(e));
     }
@@ -283,14 +293,14 @@ export default function App() {
               ref={search} className="search" autoFocus placeholder={`Search ${snap.clips.length} clips`}
               value={query} onChange={(e) => { setQuery(e.target.value); setSel(0); }} spellCheck={false}
             />
-            <button className="icon" title="Settings (⌘,)" onClick={() => setView("settings")} aria-label="Settings">⚙</button>
+            <button className="icon" title={k("Settings (⌘,)")} onClick={() => setView("settings")} aria-label="Settings">⚙</button>
           </header>
           <nav className="tabs">
             <button className={tab === "history" ? "on" : ""} onClick={() => setTab("history")}>History</button>
             <button className={tab === "starred" ? "on" : ""} onClick={() => setTab("starred")}>
               ★ Starred{starredCount ? <span className="count">{starredCount}</span> : null}
             </button>
-            <button className="add" title="New item (⌘N)" onClick={() => openEditor(null)}>+ New</button>
+            <button className="add" title={k("New item (⌘N)")} onClick={() => openEditor(null)}>+ New</button>
           </nav>
           <nav className="kinds">
             {KINDS.map((k) => (
@@ -302,7 +312,7 @@ export default function App() {
             {shown.length === 0 && (
               <p className="empty">
                 {tab === "starred" && starredCount === 0
-                  ? "Star a clip (☆ or ⌘D) to keep it here for quick use, or add one with + New."
+                  ? k("Star a clip (☆ or ⌘D) to keep it here for quick use, or add one with + New.")
                   : snap.clips.length === 0 ? "Copy something and it shows up here." : "Nothing matches."}
               </p>
             )}
@@ -327,7 +337,7 @@ export default function App() {
               : !snap.can_paste ? (
                 <button className="link" onClick={() => act("ask_accessibility", {})}>Let MingClip paste for you…</button>
               ) : <span className="keys">
-                {tab === "starred" && canMove ? "↵ paste · ⌘E edit · ⌥↑↓ move · Tab history" : "↵ paste · ⇧↵ plain · ⌘Y preview · ⌘D star · Tab starred"}
+                {tab === "starred" && canMove ? k("↵ paste · ⌘E edit · ⌥↑↓ move · Tab history") : k("↵ paste · ⇧↵ plain · ⌘Y preview · ⌘D star · Tab starred")}
               </span>}
           </footer>
         </>
@@ -400,7 +410,7 @@ function Row(p: {
         p.onPress(e.clientY);
       }}
       onMouseMove={p.onHover} onClick={(e) => p.onPaste(e.shiftKey)} onDoubleClick={(e) => { e.preventDefault(); }}
-      title={p.movable ? "Click to paste · drag to reorder" : "Click to paste · ⇧-click to paste as plain text"}
+      title={p.movable ? "Click to paste · drag to reorder" : k("Click to paste · ⇧-click to paste as plain text")}
     >
       {p.movable && <span className="grip" aria-hidden>⋮⋮</span>}
       <div className="body">
@@ -409,13 +419,13 @@ function Row(p: {
         <span className="meta">{parts.join(" · ")}</span>
       </div>
       <div className="actions">
-        {p.index < 9 && <span className="num">⌘{p.index + 1}</span>}
-        <button className="icon" title="Edit label and text (⌘E)" aria-label="Edit"
+        {p.index < 9 && <span className="num">{k("⌘")}{p.index + 1}</span>}
+        <button className="icon" title={k("Edit label and text (⌘E)")} aria-label="Edit"
           onClick={(e) => { e.stopPropagation(); p.onEdit(); }}>✎</button>
-        <button className={"icon" + (c.starred ? " starred" : "")} title={c.starred ? "Unstar (⌘D)" : "Star (⌘D)"}
+        <button className={"icon" + (c.starred ? " starred" : "")} title={c.starred ? k("Unstar (⌘D)") : k("Star (⌘D)")}
           aria-label={c.starred ? "Unstar" : "Star"}
           onClick={(e) => { e.stopPropagation(); p.onStar(); }}>{c.starred ? "★" : "☆"}</button>
-        <button className="icon" title="Delete (⌘⌫)" aria-label="Delete" onClick={(e) => { e.stopPropagation(); p.onDelete(); }}>×</button>
+        <button className="icon" title={k("Delete (⌘⌫)")} aria-label="Delete" onClick={(e) => { e.stopPropagation(); p.onDelete(); }}>×</button>
       </div>
     </div>
   );
@@ -454,7 +464,7 @@ function Preview(p: {
       <div className="preview-body" ref={box} tabIndex={-1}>{body}</div>
       <p className="meta preview-meta">{[meta, c.source_name, ago(c.used)].filter(Boolean).join(" · ")}</p>
       <footer>
-        {p.toast ? <span className="toast">{p.toast}</span> : <span className="keys">↵ paste · ⇧↵ plain · ↑↓ next · ⌘E edit · Esc back</span>}
+        {p.toast ? <span className="toast">{p.toast}</span> : <span className="keys">{k("↵ paste · ⇧↵ plain · ↑↓ next · ⌘E edit · Esc back")}</span>}
         <span className="spacer" />
         <button className="btn primary" onClick={() => p.onPaste(false)}>Paste</button>
       </footer>
@@ -467,19 +477,19 @@ function Tour(p: { snap: Snapshot; onDone: () => void }) {
   const [step, setStep] = useState(0);
   const steps: { title: string; body: React.ReactNode }[] = [
     { title: "Welcome to MingClip", body: <>
-      <p>Everything you copy, kept and searchable, from the menu bar.</p>
+      <p>{k("Everything you copy, kept and searchable, from the menu bar.")}</p>
       <p>Open it from anywhere with <kbd>{p.snap.hotkey}</kbd>. Start typing to search.</p></> },
     { title: "Paste", body: <>
-      <p><kbd>↑</kbd> <kbd>↓</kbd> choose, <kbd>↵</kbd> pastes into the app you were in, <kbd>⇧↵</kbd> pastes as plain text.{" "}
-        <kbd>⌘1</kbd>–<kbd>⌘9</kbd> paste the first nine.</p>
+      <p><kbd>↑</kbd> <kbd>↓</kbd> choose, <kbd>↵</kbd> pastes into the app you were in, <kbd>{k("⇧↵")}</kbd> pastes as plain text.{" "}
+        <kbd>{k("⌘1")}</kbd>–<kbd>{k("⌘9")}</kbd> paste the first nine.</p>
       {p.snap.plain_hotkey && <p><kbd>{p.snap.plain_hotkey}</kbd> anywhere pastes what's on the clipboard now as plain text.</p>}
       {!p.snap.can_paste && <p className="hint">To paste for you, MingClip needs Accessibility. Until then ↵ copies and you press ⌘V.</p>}</> },
     { title: "Star what you use often", body: <>
-      <p><kbd>⌘D</kbd> stars a clip. <kbd>Tab</kbd> switches to the Starred list, kept until you unstar it.</p>
-      <p>Drag rows (or <kbd>⌥↑</kbd> <kbd>⌥↓</kbd>) to set its order. <kbd>⌘E</kbd> edits a label and text; <kbd>⌘N</kbd> adds an item you type.</p></> },
+      <p><kbd>{k("⌘D")}</kbd> stars a clip. <kbd>Tab</kbd> switches to the Starred list, kept until you unstar it.</p>
+      <p>Drag rows (or <kbd>{k("⌥↑")}</kbd> <kbd>{k("⌥↓")}</kbd>) to set its order. <kbd>{k("⌘E")}</kbd> edits a label and text; <kbd>{k("⌘N")}</kbd> adds an item you type.</p></> },
     { title: "Find and look closer", body: <>
-      <p><kbd>⌃Tab</kbd> and <kbd>⌃⇧Tab</kbd> step through All, Text, Images and Files.</p>
-      <p><kbd>⌘Y</kbd> (or <kbd>→</kbd>) shows a clip in full. <kbd>⌘,</kbd> opens Settings: keep times, hotkeys, open at login, sync.</p></> },
+      <p><kbd>{k("⌃Tab")}</kbd> and <kbd>{k("⌃⇧Tab")}</kbd> step through All, Text, Images and Files.</p>
+      <p><kbd>{k("⌘Y")}</kbd> (or <kbd>→</kbd>) shows a clip in full. <kbd>{k("⌘,")}</kbd> opens Settings: keep times, hotkeys, open at login, sync.</p></> },
   ];
   const last = step === steps.length - 1;
   const onKey = (e: React.KeyboardEvent) => {
@@ -562,7 +572,7 @@ function Editor(p: {
         </div>
       )}
       <footer>
-        {p.toast ? <span className="toast">{p.toast}</span> : <span className="keys">⌘↵ save · Esc cancel</span>}
+        {p.toast ? <span className="toast">{p.toast}</span> : <span className="keys">{k("⌘↵ save · Esc cancel")}</span>}
         <span className="spacer" />
         <button className="btn" onClick={p.onDone}>Cancel</button>
         <button className="btn primary" disabled={!changed || (textEditable && !text.trim())} onClick={save}>
@@ -603,7 +613,7 @@ function HotkeyField(p: {
       e.stopPropagation();
       if (["Meta", "Control", "Alt", "Shift", "CapsLock", "Fn"].includes(e.key)) return;
       if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) { setRec(false); setMsg(null); return; }
-      if (!e.metaKey && !e.ctrlKey && !e.altKey) { setMsg("Hold ⌃, ⌥ or ⌘ with the key."); return; }
+      if (!e.metaKey && !e.ctrlKey && !e.altKey) { setMsg(k("Hold ⌃, ⌥ or ⌘ with the key.")); return; }
       const accel = accelerator(e);
       setRec(false);
       p.onSave(accel).then(setMsg);
@@ -625,7 +635,7 @@ function HotkeyField(p: {
         {!rec && p.current !== p.fallback && !(p.canTurnOff && p.current !== "") &&
           <button className="link" onClick={() => p.onSave(p.fallback).then(setMsg)}>Reset</button>}
       </div>
-      {(rec || msg) && <p className={"hint" + (msg ? " warn" : "")}>{msg || "Hold ⌃, ⌥ or ⌘ and press a key. Esc cancels."}</p>}
+      {(rec || msg) && <p className={"hint" + (msg ? " warn" : "")}>{msg || k("Hold ⌃, ⌥ or ⌘ and press a key. Esc cancels.")}</p>}
     </>
   );
 }
@@ -741,7 +751,7 @@ function IgnoreApps(p: { ids: string[]; onChange: (ids: string[]) => void }) {
   );
 }
 
-const folderName = (f: string) => f.split("/").filter(Boolean).pop() || f;
+const folderName = (f: string) => f.split(/[\\/]/).filter(Boolean).pop() || f;
 
 /// Settings → Sync: the Starred list between computers, through a folder they all sync, encrypted with a passphrase.
 function SyncSection(p: { sync: SyncStatus }) {
@@ -821,10 +831,9 @@ function About(p: { snap: Snapshot; onBack: () => void; onTour: () => void }) {
     <div className="page">
       <header><button className="link" onClick={p.onBack}>← Back</button><h1>About MingClip</h1></header>
       <p><strong>MingClip {p.snap.version}</strong> by Four Ounces. Free, MIT licence.</p>
-      <p>Clipboard history from the menu bar. Open it with <kbd>{p.snap.hotkey}</kbd>, type to search, press ↵ to paste
-        or ⇧↵ to paste as plain text.</p>
-      <p>Star what you use often (⌘D): it goes on the Starred list (Tab), kept until you unstar it, in the order you
-        drag it to (or ⌥↑↓). ⌃Tab and ⌃⇧Tab step through All, Text, Images and Files. ⌘E edits a clip's label and text; + New (⌘N) adds an item you type in.</p>
+      <p>{k("Clipboard history from the menu bar.")} Open it with <kbd>{p.snap.hotkey}</kbd>, type to search, press ↵ to paste
+        or {k("⇧↵")} to paste as plain text.</p>
+      <p>{k("Star what you use often (⌘D): it goes on the Starred list (Tab), kept until you unstar it, in the order you drag it to (or ⌥↑↓). ⌃Tab and ⌃⇧Tab step through All, Text, Images and Files. ⌘E edits a clip's label and text; + New (⌘N) adds an item you type in.")}</p>
       <p>Your history stays on this computer. Copies from password managers, and anything marked concealed or
         transient, are never kept.</p>
       <p><button className="link" onClick={p.onTour}>Show the tour of the keys</button></p>

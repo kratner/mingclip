@@ -127,8 +127,29 @@ impl Settings {
     }
 }
 
-/// How a hotkey is shown on a Mac: "Ctrl+Alt+KeyV" → "⌃⌥V".
+/// How a hotkey is shown: on a Mac "Ctrl+Alt+KeyV" → "⌃⌥V", on Windows "Ctrl+Alt+V".
 pub fn hotkey_label(accel: &str) -> String {
+    if cfg!(windows) { hotkey_label_windows(accel) } else { hotkey_label_mac(accel) }
+}
+
+pub fn hotkey_label_windows(accel: &str) -> String {
+    let mac = hotkey_label_mac(accel);
+    let mut parts: Vec<String> = vec![];
+    let mut key = String::new();
+    for ch in mac.chars() {
+        match ch {
+            '⌃' => parts.push("Ctrl".into()),
+            '⌥' => parts.push("Alt".into()),
+            '⇧' => parts.push("Shift".into()),
+            '⌘' => parts.push("Win".into()),
+            c => key.push(c),
+        }
+    }
+    parts.push(key);
+    parts.join("+")
+}
+
+fn hotkey_label_mac(accel: &str) -> String {
     let (mut mods, mut key) = (String::new(), String::new());
     let mut have = [false; 4];
     for t in accel.split('+').map(str::trim) {
@@ -435,6 +456,10 @@ pub const SKIP_TYPES: &[&str] = &[
     "com.typeit4me.clipping",
     "Pasteboard generator type",
     "net.antelle.keeweb",
+    // Windows: what KeePass, password managers and Windows' own clipboard history use
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "Clipboard Viewer Ignore",
+    "CanIncludeInClipboardHistory=0",
 ];
 
 /// Apps whose copies are never kept, whatever they mark: password managers and Keychain.
@@ -453,6 +478,18 @@ pub const SKIP_APPS: &[&str] = &[
     "com.nordsec.nordpass",
     "com.protonpass.mac",
     "net.antelle.keeweb",
+    // Windows: by .exe
+    "1password.exe",
+    "bitwarden.exe",
+    "keepass.exe",
+    "keepassxc.exe",
+    "dashlane.exe",
+    "enpass.exe",
+    "nordpass.exe",
+    "proton pass.exe",
+    "roboform.exe",
+    "keeper password manager.exe",
+    "lastpass.exe",
 ];
 
 /// Why a copy isn't kept, or None to keep it.
@@ -532,6 +569,7 @@ pub fn files_clip(files: Vec<String>, now: u64) -> Option<Clip> {
 }
 
 /// The path in a `file://` URL, percent-decoded. None for anything else.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn path_from_file_url(url: &str) -> Option<String> {
     let rest = url.strip_prefix("file://")?;
     // file:///Users/… or file://localhost/Users/…
@@ -642,10 +680,12 @@ mod tests {
 
     #[test]
     fn hotkey_labels() {
-        assert_eq!(hotkey_label("Ctrl+Alt+V"), "⌃⌥V");
-        assert_eq!(hotkey_label("Super+Shift+KeyV"), "⇧⌘V");
-        assert_eq!(hotkey_label("Alt+Super+Space"), "⌥⌘Space");
-        assert_eq!(hotkey_label("Ctrl+Digit1"), "⌃1");
+        assert_eq!(hotkey_label_mac("Ctrl+Alt+V"), "⌃⌥V");
+        assert_eq!(hotkey_label_mac("Super+Shift+KeyV"), "⇧⌘V");
+        assert_eq!(hotkey_label_mac("Alt+Super+Space"), "⌥⌘Space");
+        assert_eq!(hotkey_label_mac("Ctrl+Digit1"), "⌃1");
+        assert_eq!(hotkey_label_windows("Ctrl+Alt+Shift+V"), "Ctrl+Alt+Shift+V");
+        assert_eq!(hotkey_label_windows("Super+Space"), "Win+Space");
     }
 
     #[test]

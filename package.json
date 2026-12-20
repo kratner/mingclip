@@ -1,7 +1,7 @@
 {
   "name": "mingclip",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "description": "Clipboard history from the menu bar: search, pin, paste as plain text.",
   "license": "MIT",

@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:net';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCommand } from '../kit/cli.ts';
@@ -93,4 +93,30 @@ test('CLI: sync setup takes the passphrase from the environment, and status name
     assert.match(out, /Other computers: Mac B \(seen just now\)/);
   } finally { delete process.env.MINGCLIP_SYNC_PASSPHRASE; }
   assert.equal(await runCommand(cli, ['sync.off']), 'Sync is off.');
+});
+
+test('Windows-style port file: the request goes to 127.0.0.1 with the token', async () => {
+  const got: any[] = [];
+  const tcp = createServer((s) => s.on('data', (d) => {
+    const req = JSON.parse(d.toString().trim()); got.push(req);
+    s.write(JSON.stringify(req.token === 'tok123' ? { ok: true, result: { version: 'w', clips: 2, paused: false } } : { ok: false, error: 'wrong or missing token' }) + '\n');
+  }));
+  await new Promise<void>((r) => tcp.listen(0, '127.0.0.1', r));
+  const port = (tcp.address() as any).port;
+  const file = join(dir, 'agent.port');
+  writeFileSync(file, `${port}\ntok123\n`);
+  const saved = process.env.MINGCLIP_SOCKET;
+  delete process.env.MINGCLIP_SOCKET;
+  process.env.MINGCLIP_PORT_FILE = file;
+  try {
+    const { call } = await import('../client.ts');
+    assert.equal((await call('status')).clips, 2);
+    assert.deepEqual(got.at(-1), { cmd: 'status', args: {}, token: 'tok123' });
+    process.env.MINGCLIP_PORT_FILE = join(dir, 'missing.port');
+    await assert.rejects(call('status'), /MingClip is not running/);
+  } finally {
+    process.env.MINGCLIP_SOCKET = saved;
+    delete process.env.MINGCLIP_PORT_FILE;
+    tcp.close();
+  }
 });

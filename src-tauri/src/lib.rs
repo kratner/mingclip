@@ -448,6 +448,7 @@ async fn paste(app: AppHandle, id: String, plain: bool) -> Result<String, String
     hide(&app);
     #[cfg(target_os = "macos")]
     let _ = app.hide();
+    pasteboard::restore_front();
     if !pasteboard::ax_trusted() {
         return Ok("copied".into());
     }
@@ -1018,6 +1019,7 @@ fn toggle(app: &AppHandle, rect: Option<Rect>) {
     if just_hidden == Some(true) && rect.is_some() {
         return;
     }
+    pasteboard::remember_front();
     let hub_on = HUB.lock().unwrap().is_some();
     let rect = rect.or_else(|| if hub_on { hub_rect() } else { app.tray_by_id(TRAY).and_then(|t| t.rect().ok().flatten()) });
     if let Some(rect) = rect {
@@ -1194,6 +1196,7 @@ pub fn run() {
             }
             if let tauri::RunEvent::Exit = _event {
                 let _ = fs::remove_file(data_dir(_app).join("agent.sock"));
+                let _ = fs::remove_file(data_dir(_app).join("agent.port"));
             }
         });
 }

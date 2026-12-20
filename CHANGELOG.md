@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 (2026-12-20): Windows
+
+- **MingClip runs on Windows** (10 and 11), in the tray, with the same panel, Starred list, preview, hotkeys
+  (Ctrl+Alt+V to open, Ctrl+Alt+Shift+V for plain text) and sync. The panel names the keys Ctrl, Alt and Shift.
+- **Privacy on Windows:** copies marked `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore` or
+  `CanIncludeInClipboardHistory = 0` are never kept, nor copies from password managers (by their .exe).
+- **Paste for you** puts the window you were in back in front, then types Ctrl+V. No permission needed.
+- **Agent on Windows:** the app listens on 127.0.0.1 and writes the port and a random token to `agent.port` in its
+  own folder; every request must carry the token. `bin\mingclip.cmd` runs the CLI.
+
 ## 0.5.0 (2026-12-20): M2 polish
 
 - **Preview:** ⌘Y (or → at the end of the search) shows the selected clip in full: long text scrolls, images at

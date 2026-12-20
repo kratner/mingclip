@@ -97,7 +97,7 @@ export const TOOLS = [
   tool({
     name: 'clip.copy', title: 'Copy a clip to the clipboard', readOnly: false, positional: ['id'], aliases: ['copy'],
     description: 'Puts a clip back on the system clipboard (replacing what is there) and moves it to the top of the ' +
-      'history. plain: true drops formatting. Does not paste: the person presses ⌘V.',
+      'history. plain: true drops formatting. Does not paste: the person presses ⌘V (Ctrl+V on Windows).',
     input: { id: z.string().min(1), plain: z.boolean().default(false) },
     run: (a) => call('clip.copy', a),
     text: (c) => `Copied ${c.id} to the clipboard`,

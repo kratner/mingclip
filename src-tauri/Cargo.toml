@@ -1,6 +1,6 @@
 [package]
 name = "mingclip"
-version = "0.5.0"
+version = "0.6.0"
 description = "Clipboard history from the menu bar: search, pin, paste as plain text."
 authors = ["Keith Ratner <keith@fourounces.live>"]
 license = "MIT"
@@ -21,7 +21,7 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 getrandom = "0.3"
-image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "tiff", "bmp"] }
 chacha20poly1305 = "0.11.0"
 argon2 = "0.6.0"
 base64 = "0.23.1"
@@ -35,6 +35,9 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-core-foundation = "0.3"
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventTypes", "CGRemoteOperation", "CGEventSource"] }
 objc2-application-services = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 codegen-units = 1

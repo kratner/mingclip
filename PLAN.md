@@ -22,8 +22,10 @@ picker. Free, MIT.
 - **M2 Polish (v0.5.0, 2026-12-20, Keith: "start M2").** Open at login toggle; a preview pane for long text and big images;
   "paste plain text" for whatever is on the clipboard now (a hotkey of its own); ignore-app picker from running apps
   instead of typing bundle ids; first-run tour of the keys.
-- **M3 Windows.** Same app in the tray: clipboard sequence number watcher, honour `ExcludeClipboardContentFromMonitorProcessing`
-  and `CanIncludeInClipboardHistory = 0` (what Windows password managers set), agent over loopback TCP like the hub.
+- **M3 Windows (v0.6.0, 2026-12-20, Keith: "proceed with Windows").** Same app in the tray: clipboard sequence number watcher, honour `ExcludeClipboardContentFromMonitorProcessing`
+  and `CanIncludeInClipboardHistory = 0` (what Windows password managers set), agent over loopback TCP like the hub
+  (plus a token in a user-only file, so other accounts can't use the port). Built and checked on the PC: capture of
+  text, images and files, both skip markers, the token. Waiting on Keith to try the panel, hotkeys and paste there.
 - **M4 Release.** GitHub release, fourounces.live/downloads, the Bright Hall (SDLC).
 
 ## Decisions (provisional unless dated with Keith's words)

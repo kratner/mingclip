@@ -19,17 +19,22 @@ licence.
 
 ## Privacy
 
-- Your history never leaves your computer. It's in `~/Library/Application Support/live.fourounces.mingclip/`,
-  readable only by you, and MingClip has no network code.
+- Your history never leaves your computer. It's in `~/Library/Application Support/live.fourounces.mingclip/`
+  (Windows: `%APPDATA%\live.fourounces.mingclip\`), readable only by you. MingClip never connects to the internet:
+  the optional Starred-list sync only writes encrypted files into a folder you choose.
 - Never kept: copies from password managers and Keychain (1Password, Bitwarden, Apple Passwords, KeePassXC, LastPass,
   Dashlane, Enpass, NordPass, Proton Pass, KeeWeb), anything an app marks as concealed, transient or auto-generated
-  ([nspasteboard.org](http://nspasteboard.org) markers), and any app you add in Settings.
+  ([nspasteboard.org](http://nspasteboard.org) markers), and any app you add in Settings. On Windows: anything
+  marked `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore` or
+  `CanIncludeInClipboardHistory = 0` (what KeePass and other password managers set), and copies from the same
+  password managers by their .exe.
 - Text is kept 30 days, images 7, files 30, at most 500 clips, unless you change it. Pause capture from the menu.
 
 ## Pasting for you
 
 To type ⌘V into the app you were in, MingClip needs Accessibility permission (System Settings → Privacy & Security →
 Accessibility). Without it, ↵ copies the clip and you press ⌘V yourself; the panel's footer has a link that asks.
+Windows needs no permission: MingClip puts the window you were in back in front and types Ctrl+V.
 
 ## Agents and the command line
 
@@ -58,6 +63,11 @@ ln -s "$PWD/../bin/mingclip" ~/.local/bin/mingclip      # mingclip recent, mingc
 claude mcp add mingclip -s user -- node ~/Projects/mingclip/agent/mcp.ts
 ```
 
+On a Mac the app answers on a Unix socket in its own folder. Windows has no such socket, so the app listens on
+127.0.0.1 and writes the port and a random token to `%APPDATA%\live.fourounces.mingclip\agent.port` (yours only);
+every request must carry the token, so other accounts on the PC can reach the port but not your history. Put
+`bin\` on PATH and use `mingclip.cmd`.
+
 ## Build
 
 ```sh
@@ -69,4 +79,6 @@ npm run app          # build/MingClip.app (universal, signed with the "MingDesk 
 cp -R build/MingClip.app /Applications/ && open /Applications/MingClip.app
 ```
 
-Mac only for now (macOS 10.14+); Windows is planned ([PLAN.md](PLAN.md)).
+Windows (10 and 11): `npm install`, then `npx tauri build --no-bundle` gives
+`src-tauri\target\release\mingclip.exe`; it lives in the tray, and its keys are Ctrl, Alt and Shift where the Mac
+has ⌘, ⌥ and ⇧ (open is Ctrl+Alt+V). An installer comes with the release ([PLAN.md](PLAN.md), M4).
