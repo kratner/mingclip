@@ -1,7 +1,7 @@
 # MingClip — Plan
 
 Started 2026-12-19 (Keith: "start four ounces mingclip build"). Accepted as an idea 2026-11-27 (kratner/planning #45,
-from #43): a searchable history of what you copy (text, images, files); pin favourites; paste as plain text; hotkey
+from #43): a searchable history of what you copy (text, images, files); star favourites; paste as plain text; hotkey
 picker. Free, MIT.
 
 ## Milestones
@@ -12,7 +12,14 @@ picker. Free, MIT.
   once Accessibility is allowed; until then it copies and says "press ⌘V". Privacy rules and time limits (below).
   Agent surface from the start: `clips.recent`, `clips.search`, `clip.get`, `clip.pin`, `clip.copy`, `status`, over a
   local socket, as a CLI (`bin/mingclip`) and MCP server (agent/, four-ounces-agent kit v0.1.2).
-- **M2 Polish.** Open at login toggle; a preview pane for long text and big images; edit a text clip before pasting;
+- **v0.2.0 Starred list, labels, editing (2026-12-19, Keith: "clipboard items should be editable, with an editable
+  list of clipboard items assembled from starred items to build a list of frequently-used items. Each item should be
+  editable with a corresponding label, both editable").** Pin became Star (⌘D; old histories load, `pinned` read as
+  starred). A Starred tab (Tab switches) holds starred clips in their own order: drag or ⌥↑↓, ⌘1–9 paste from it.
+  Every clip has a label and an editor (⌘E): label for all, text for text clips (edited text is plain; editing into
+  another clip's text merges the two). + New (⌘N) adds typed-in text, starred. Agent: `clips.starred`, `clip.star`
+  (`clip.pin` kept), `clip.move`, `clip.edit`, `clip.add`.
+- **M2 Polish.** Open at login toggle; a preview pane for long text and big images;
   "paste plain text" for whatever is on the clipboard now (a hotkey of its own); ignore-app picker from running apps
   instead of typing bundle ids; first-run tour of the keys.
 - **M3 Windows.** Same app in the tray: clipboard sequence number watcher, honour `ExcludeClipboardContentFromMonitorProcessing`
@@ -28,10 +35,10 @@ picker. Free, MIT.
   person adds by bundle id. The panel says "Last copy not kept: <reason>" but never what it was.
 - **Local only:** history in `~/Library/Application Support/live.fourounces.mingclip/` (history.json, media/,
   settings.json; files 0600). No network code at all.
-- **Time limits per kind (defaults):** text 30 days, images 7 days, files 30 days, at most 500 unpinned clips. Pinned
-  clips are kept until unpinned. Clear history keeps pins; Clear everything doesn't.
+- **Time limits per kind (defaults):** text 30 days, images 7 days, files 30 days, at most 500 unstarred clips. Starred
+  clips are kept until unstarred. Clear history keeps stars; Clear everything doesn't.
 - **What's on the clipboard at launch isn't captured** (it isn't a new copy).
-- **Same content copied again** moves the old clip to the top (keeps its id and pin, counts copies).
+- **Same content copied again** moves the old clip to the top (keeps its id, star and label, counts copies).
 - **Files before text before images:** Finder puts file names as text too, and a copied paragraph can carry a picture
   of itself; the more specific kind wins.
 - **Agents need the app running:** the CLI/MCP ask the app over its socket and don't read history.json themselves, so

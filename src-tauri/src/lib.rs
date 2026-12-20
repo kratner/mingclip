@@ -1,4 +1,4 @@
-// MingClip: clipboard history from the menu bar. Search it, pin favourites, paste as plain text.
+// MingClip: clipboard history from the menu bar. Search it, star and label what you use often, edit, paste as plain text.
 //
 // Rust owns the watcher and the history, so capture keeps going while the panel is hidden; the panel (src/App.tsx)
 // renders what it's given and calls the commands below. The history (history.json) and images (media/) stay in
@@ -159,7 +159,10 @@ fn image_clip(app: &AppHandle, bytes: &[u8], now: u64) -> Option<Clip> {
         source_name: None,
         created: now,
         used: now,
-        pinned: false,
+        starred: false,
+        star: 0,
+        label: String::new(),
+        edited: false,
         count: 1,
     })
 }
@@ -278,7 +281,8 @@ fn clip_json(app: &AppHandle, c: &Clip, max: usize) -> Value {
         "image": c.image.as_ref().map(|f| media_dir(app).join(f).to_string_lossy().into_owned()),
         "width": c.width, "height": c.height, "bytes": c.bytes,
         "source": c.source_name, "copied": c.used, "first_copied": c.created,
-        "pinned": c.pinned, "times_copied": c.count, "formatted": c.rtf.is_some() || c.html.is_some(),
+        "starred": c.starred, "star": c.star, "label": c.label, "edited": c.edited,
+        "times_copied": c.count, "formatted": c.rtf.is_some() || c.html.is_some(),
     })
 }
 
@@ -287,6 +291,19 @@ fn kind_arg(args: &Value) -> Result<Option<Kind>, String> {
         None | Some("") | Some("any") => Ok(None),
         Some(k) => serde_json::from_value(json!(k)).map(Some).map_err(|_| format!("kind must be text, image or files, not {k}")),
     }
+}
+
+/// A yes/no argument; `pinned` is 0.1's name for `starred`.
+fn flag(args: &Value, name: &str) -> Option<bool> {
+    args.get(name).or_else(|| if name == "starred" { args.get("pinned") } else { None }).and_then(|v| v.as_bool())
+}
+
+/// Runs a change to the history, saves it and tells the panel.
+fn change(app: &AppHandle, f: impl FnOnce(&mut History) -> Result<Clip, String>) -> Result<Value, String> {
+    let c = f(&mut app.state::<State>().hist.lock().unwrap())?;
+    save_history(app);
+    changed(app);
+    Ok(clip_json(app, &c, 200))
 }
 
 fn agent_call(app: &AppHandle, cmd: &str, args: &Value) -> Result<Value, String> {
@@ -306,12 +323,12 @@ fn agent_call(app: &AppHandle, cmd: &str, args: &Value) -> Result<Value, String>
                 String::new()
             };
             let kind = kind_arg(args)?;
-            let pinned_only = args.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+            let starred_only = flag(args, "starred").unwrap_or(false);
             let h = st.hist.lock().unwrap();
             let found: Vec<Value> = h
                 .search(&q, kind, usize::MAX)
                 .into_iter()
-                .filter(|c| !pinned_only || c.pinned)
+                .filter(|c| !starred_only || c.starred)
                 .take(limit)
                 .map(|c| clip_json(app, c, 2000))
                 .collect();
@@ -322,16 +339,39 @@ fn agent_call(app: &AppHandle, cmd: &str, args: &Value) -> Result<Value, String>
             let c = h.get(&id()?).ok_or("no clip with that id")?;
             Ok(clip_json(app, c, usize::MAX))
         }
-        "clip.pin" => {
-            let pinned = args.get("pinned").and_then(|v| v.as_bool()).unwrap_or(true);
-            let v = {
-                let mut h = st.hist.lock().unwrap();
-                let c = h.set_pinned(&id()?, pinned).ok_or("no clip with that id")?.clone();
-                clip_json(app, &c, 200)
-            };
-            save_history(app);
-            changed(app);
-            Ok(v)
+        "clips.starred" => {
+            let kind = kind_arg(args)?;
+            let h = st.hist.lock().unwrap();
+            let v: Vec<Value> =
+                h.starred().into_iter().filter(|c| kind.is_none_or(|k| c.kind == k)).map(|c| clip_json(app, c, 2000)).collect();
+            Ok(json!(v))
+        }
+        // clip.pin is 0.1's name for clip.star
+        "clip.star" | "clip.pin" => {
+            let on = flag(args, "starred").unwrap_or(true);
+            change(app, |h| h.set_starred(&id()?, on).map(|c| c.clone()).ok_or_else(|| "no clip with that id".into()))
+        }
+        "clip.move" => {
+            let to = args.get("position").and_then(|v| v.as_u64()).ok_or("position is required (1 = first)")?;
+            let id = id()?;
+            change(app, |h| {
+                h.move_starred(&id, to.saturating_sub(1) as usize)?;
+                Ok(h.get(&id).cloned().expect("moved"))
+            })
+        }
+        "clip.edit" => {
+            let label = args.get("label").and_then(|v| v.as_str());
+            let text = args.get("text").and_then(|v| v.as_str());
+            if label.is_none() && text.is_none() {
+                return Err("give a label, text or both".into());
+            }
+            let id = id()?;
+            change(app, |h| h.edit(&id, label, text).map(|c| c.clone()).map_err(String::from))
+        }
+        "clip.add" => {
+            let text = args.get("text").and_then(|v| v.as_str()).ok_or("text is required")?;
+            let label = args.get("label").and_then(|v| v.as_str()).unwrap_or("");
+            change(app, |h| h.add_item(label, text, now_ms()).map(|c| c.clone()).map_err(String::from))
         }
         "clip.copy" => {
             let plain = args.get("plain").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -392,8 +432,28 @@ fn copy(app: AppHandle, id: String, plain: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn pin(app: AppHandle, id: String, pinned: bool) -> Result<(), String> {
-    agent_call(&app, "clip.pin", &json!({"id": id, "pinned": pinned})).map(|_| ())
+fn star(app: AppHandle, id: String, starred: bool) -> Result<(), String> {
+    agent_call(&app, "clip.star", &json!({"id": id, "starred": starred})).map(|_| ())
+}
+
+/// position: 1 = first in the starred list.
+#[tauri::command]
+fn move_star(app: AppHandle, id: String, position: u32) -> Result<(), String> {
+    agent_call(&app, "clip.move", &json!({"id": id, "position": position})).map(|_| ())
+}
+
+/// Changes a clip's label and/or text (text clips only). Returns the clip's id.
+#[tauri::command]
+fn edit(app: AppHandle, id: String, label: Option<String>, text: Option<String>) -> Result<String, String> {
+    let v = agent_call(&app, "clip.edit", &json!({"id": id, "label": label, "text": text}))?;
+    Ok(v["id"].as_str().unwrap_or_default().to_string())
+}
+
+/// A new starred item typed in by hand. Returns its id.
+#[tauri::command]
+fn add_item(app: AppHandle, label: String, text: String) -> Result<String, String> {
+    let v = agent_call(&app, "clip.add", &json!({"label": label, "text": text}))?;
+    Ok(v["id"].as_str().unwrap_or_default().to_string())
 }
 
 #[tauri::command]
@@ -407,8 +467,8 @@ fn delete(app: AppHandle, id: String) {
 }
 
 #[tauri::command]
-fn clear(app: AppHandle, keep_pinned: bool) {
-    let gone = app.state::<State>().hist.lock().unwrap().clear(keep_pinned);
+fn clear(app: AppHandle, keep_starred: bool) {
+    let gone = app.state::<State>().hist.lock().unwrap().clear(keep_starred);
     delete_media(&app, &gone);
     save_history(&app);
     changed(&app);
@@ -633,7 +693,8 @@ pub fn run() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            snapshot, paste, copy, pin, delete, clear, set_settings, ask_accessibility, hide_panel
+            snapshot, paste, copy, star, move_star, edit, add_item, delete, clear, set_settings, ask_accessibility,
+            hide_panel
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -643,6 +704,7 @@ pub fn run() {
             let first_run = !dir.join("settings.json").exists();
             let settings: Settings = load_json(&dir.join("settings.json"));
             let mut hist: History = load_json(&dir.join("history.json"));
+            hist.fix_star_order();
             let gone = hist.prune(now_ms(), &settings);
             let paused = settings.paused;
             app.manage(State {

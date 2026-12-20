@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 (2026-12-19)
+
+- **Starred list.** Pin is now Star (⌘D). A Starred tab (Tab to switch) keeps starred clips in an order you set by
+  dragging or ⌥↑↓; ⌘1–9 paste from it. A 0.1 history loads with its pins as stars.
+- **Labels and editing.** Every clip can have a label (shown above it, searched). ⌘E edits the label and, for text
+  clips, the text; edited text pastes plain. Editing a clip into another's text merges them.
+- **New items.** + New (⌘N) adds text you type in, starred, with a label.
+- **Agents:** `clips.starred`, `clip.star` (`clip.pin` still accepted), `clip.move`, `clip.edit`, `clip.add`; clips
+  now carry `label`, `starred`, `star`, `edited`.
+
 ## 0.1.0 (2026-12-19)
 
 First build. Menu-bar clipboard history for the Mac: text (with formatting), images and files; search, kind filter,

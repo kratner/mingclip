@@ -1,12 +1,17 @@
 # MingClip
 
-Clipboard history from the menu bar. Everything you copy (text, images, files) is kept, so you can search it, pin
-what you reuse, and paste something from an hour ago, with or without its formatting. A Four Ounces app; free, MIT
+Clipboard history from the menu bar. Everything you copy (text, images, files) is kept, so you can search it, star
+and label what you reuse, edit it, and paste something from an hour ago, with or without its formatting. A Four Ounces app; free, MIT
 licence.
 
 - **⌃⌥V** opens the panel. Type to search; ↑↓ to choose.
 - **↵** pastes into the app you were in. **⇧↵** pastes as plain text. **⌘1–9** pastes the first nine.
-- **⌘P** pins a clip (pinned clips stay until you unpin them). **⌘⌫** deletes one. **⌘C** copies without pasting.
+- **⌘D** stars a clip: it goes on the **Starred** list (**Tab** switches History ↔ Starred), your list of things
+  used often, kept until you unstar it. Drag rows (or **⌥↑↓**) to put the list in your order; ⌘1–9 then paste its
+  first nine.
+- **⌘E** edits a clip: its label (a name shown above it, and searched) and, for text, the text itself. Edited text
+  pastes as plain text. Images and files take a label. **+ New** (**⌘N**) adds an item you type in, starred.
+- **⌘⌫** deletes a clip. **⌘C** copies without pasting.
 - Settings (⌘,): pause capture, how long each kind is kept, the most clips kept, apps to ignore, clear history.
 
 ## Privacy
@@ -30,10 +35,14 @@ kit) turns that into a CLI and an MCP server from one list of tools:
 
 | Tool | What it does |
 |---|---|
-| `clips.recent` | What was copied most recently (`--limit`, `--kind text\|image\|files`, `--pinned`) |
-| `clips.search` | Clips containing every word of a query |
+| `clips.recent` | What was copied most recently (`--limit`, `--kind text\|image\|files`, `--starred`) |
+| `clips.search` | Clips containing every word of a query (label, text, file paths, app) |
+| `clips.starred` | The Starred list, in its order, with labels |
 | `clip.get` | One clip in full |
-| `clip.pin` | Pin (or `--unpin`) a clip |
+| `clip.star` | Star (or `--unstar`) a clip; `clip.pin` still works |
+| `clip.move` | Move a starred clip to a position (`mingclip move <id> 1`) |
+| `clip.edit` | Change a clip's `--label` and/or `--text` (text clips only) |
+| `clip.add` | Add typed-in text to Starred (`mingclip add 1 Main St --label Home`) |
 | `clip.copy` | Put a clip back on the clipboard (`--plain` drops formatting). Never pastes. |
 | `status` | Version, clip count, paused, settings |
 

@@ -14,7 +14,7 @@ const dir = mkdtempSync(join(tmpdir(), 'mingclip-'));
 const sock = join(dir, 'agent.sock');
 process.env.MINGCLIP_SOCKET = sock;
 const seen: any[] = [];
-const clip = { id: 'a1', kind: 'text', text: 'hello world', files: [], source: 'Safari', copied: Date.now(), pinned: false };
+const clip = { id: 'a1', kind: 'text', text: 'hello world', files: [], source: 'Safari', copied: Date.now(), starred: false, star: 0, label: '' };
 let server: Server;
 
 before(async () => {
@@ -27,7 +27,9 @@ before(async () => {
         const req = JSON.parse(buf.slice(0, nl)); buf = buf.slice(nl + 1);
         seen.push(req);
         const reply = req.cmd === 'clip.get' && req.args.id !== 'a1' ? { ok: false, error: 'no clip with that id' }
-          : req.cmd === 'clip.pin' ? { ok: true, result: { ...clip, pinned: req.args.pinned } }
+          : req.cmd === 'clip.star' ? { ok: true, result: { ...clip, starred: req.args.starred } }
+          : req.cmd === 'clip.edit' || req.cmd === 'clip.add' ? { ok: true, result: { ...clip, label: req.args.label ?? '' } }
+          : req.cmd === 'clip.move' ? { ok: true, result: { ...clip, starred: true, star: req.args.position } }
           : req.cmd === 'status' ? { ok: true, result: { version: '0.1.0', clips: 1, paused: false } }
           : { ok: true, result: req.cmd.startsWith('clips.') ? [clip] : clip };
         s.write(JSON.stringify(reply) + '\n');
@@ -40,11 +42,11 @@ after(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
 
 const cli = { bin: 'mingclip', tools: TOOLS, intro: 'mingclip' };
 
-test('CLI: search sends the words as the query; pin --unpin sends pinned false', async () => {
+test('CLI: search sends the words as the query; star --unstar sends starred false', async () => {
   assert.match(await runCommand(cli, ['search', 'hello', 'there', '--limit', '3']), /a1 {2}hello world {2}\(Safari, just now\)/);
   assert.deepEqual(seen.at(-1), { cmd: 'clips.search', args: { query: 'hello there', limit: 3 } });
-  assert.equal(await runCommand(cli, ['pin', 'a1', '--unpin']), 'Unpinned a1');
-  assert.deepEqual(seen.at(-1).args, { id: 'a1', pinned: false });
+  assert.equal(await runCommand(cli, ['star', 'a1', '--unstar']), 'Unstarred a1');
+  assert.deepEqual(seen.at(-1), { cmd: 'clip.star', args: { id: 'a1', starred: false } });
   await assert.rejects(runCommand(cli, ['get', 'zz']), /no clip with that id/);
 });
 
@@ -54,7 +56,8 @@ test('MCP: tools are listed with the right read-only flags and answer', async ()
     const tools = Object.fromEntries((await m.tools()).map((t) => [t.name, t.readOnly]));
     assert.deepEqual(tools, {
       mingclip_clips_recent: true, mingclip_clips_search: true, mingclip_clip_get: true,
-      mingclip_clip_pin: false, mingclip_clip_copy: false, mingclip_status: true,
+      mingclip_clips_starred: true, mingclip_clip_star: false, mingclip_clip_move: false, mingclip_clip_edit: false,
+      mingclip_clip_add: false, mingclip_clip_copy: false, mingclip_status: true,
     });
     const r = await m.call('mingclip_clips_recent', { limit: 1 });
     assert.equal(r.json[0].text, 'hello world');
@@ -67,4 +70,15 @@ test('a clear message when MingClip is not running', async () => {
   process.env.MINGCLIP_SOCKET = join(dir, 'nothing.sock');
   try { await assert.rejects(runCommand(cli, ['status']), /MingClip is not running/); }
   finally { process.env.MINGCLIP_SOCKET = old; }
+});
+
+test('CLI: edit, add and move send what the app expects', async () => {
+  assert.equal(await runCommand(cli, ['edit', 'a1', '--label', 'Greeting', '--text', 'hello there']), 'Saved a1 (Greeting)');
+  assert.deepEqual(seen.at(-1), { cmd: 'clip.edit', args: { id: 'a1', label: 'Greeting', text: 'hello there' } });
+  assert.equal(await runCommand(cli, ['add', '1', 'Main', 'St', '--label', 'Home']), 'Added a1 (Home) to Starred');
+  assert.deepEqual(seen.at(-1), { cmd: 'clip.add', args: { text: '1 Main St', label: 'Home' } });
+  assert.equal(await runCommand(cli, ['move', 'a1', '2']), 'Moved a1 to 2');
+  assert.deepEqual(seen.at(-1), { cmd: 'clip.move', args: { id: 'a1', position: 2 } });
+  assert.match(await runCommand(cli, ['starred']), /a1 {2}hello world/);
+  assert.deepEqual(seen.at(-1), { cmd: 'clips.starred', args: {} });
 });

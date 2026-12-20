@@ -47,8 +47,18 @@ pub struct Clip {
     /// First copied, and last copied or pasted (ms since 1970). The list is ordered by `used`.
     pub created: u64,
     pub used: u64,
+    /// Starred clips are the list of things used often: kept until unstarred, in the order `star` gives (1 = first).
+    /// (Saved as `pinned` before 0.2.)
+    #[serde(default, alias = "pinned")]
+    pub starred: bool,
     #[serde(default)]
-    pub pinned: bool,
+    pub star: u32,
+    /// A name for the clip, shown above it and searched with it. Empty = none.
+    #[serde(default)]
+    pub label: String,
+    /// The text was changed by hand (or typed in as a new item) rather than copied as it is.
+    #[serde(default)]
+    pub edited: bool,
     /// How many times it has been copied.
     #[serde(default = "one")]
     pub count: u32,
@@ -63,11 +73,11 @@ fn one() -> u32 {
 pub struct Settings {
     /// Capture is paused: nothing new is kept until it's turned back on.
     pub paused: bool,
-    /// How long each kind is kept, in days (0 = until the list is full). Pinned clips are kept until unpinned.
+    /// How long each kind is kept, in days (0 = until the list is full). Starred clips are kept until unstarred.
     pub keep_text_days: u32,
     pub keep_image_days: u32,
     pub keep_files_days: u32,
-    /// The most unpinned clips kept; the oldest go first.
+    /// The most unstarred clips kept; the oldest go first.
     pub max_items: usize,
     /// Bundle ids (Mac) whose copies are never kept, on top of the built-in password managers.
     pub ignore_apps: Vec<String>,
@@ -103,6 +113,9 @@ pub const MAX_RICH_BYTES: usize = 2_000_000;
 /// Biggest image kept (decoded PNG/TIFF as copied).
 pub const MAX_IMAGE_BYTES: usize = 40_000_000;
 
+/// Longest label kept.
+pub const MAX_LABEL_CHARS: usize = 200;
+
 pub enum Added {
     New,
     /// Already in the history: moved to the top.
@@ -110,14 +123,14 @@ pub enum Added {
 }
 
 impl History {
-    /// Puts a fresh copy at the top. The same content copied again moves the existing clip up (keeping its pin and
-    /// id) rather than adding a duplicate.
+    /// Puts a fresh copy at the top. The same content copied again moves the existing clip up (keeping its star,
+    /// label and id) rather than adding a duplicate.
     pub fn add(&mut self, clip: Clip) -> Added {
         if let Some(i) = self.clips.iter().position(|c| c.hash == clip.hash) {
             let mut old = self.clips.remove(i);
             old.used = clip.used;
             old.count = old.count.saturating_add(1);
-            if clip.rtf.is_some() || clip.html.is_some() {
+            if (clip.rtf.is_some() || clip.html.is_some()) && !old.edited {
                 // the same words with new formatting: the latest formatting wins
                 old.rtf = clip.rtf;
                 old.html = clip.html;
@@ -146,41 +159,158 @@ impl History {
         self.clips.iter().find(|c| c.id == id)
     }
 
-    pub fn set_pinned(&mut self, id: &str, pinned: bool) -> Option<&Clip> {
-        let c = self.clips.iter_mut().find(|c| c.id == id)?;
-        c.pinned = pinned;
-        Some(c)
+    /// The starred clips in their own order.
+    pub fn starred(&self) -> Vec<&Clip> {
+        let mut v: Vec<&Clip> = self.clips.iter().filter(|c| c.starred).collect();
+        v.sort_by_key(|c| c.star);
+        v
+    }
+
+    /// Numbers the starred clips 1, 2, 3… in their current order (after one is added, removed or moved).
+    fn renumber(&mut self, order: &[String]) {
+        for c in self.clips.iter_mut() {
+            c.star = order.iter().position(|id| *id == c.id).map(|i| i as u32 + 1).unwrap_or(0);
+            c.starred = c.star > 0;
+        }
+    }
+
+    fn star_order(&self) -> Vec<String> {
+        self.starred().into_iter().map(|c| c.id.clone()).collect()
+    }
+
+    /// Stars a clip (it goes to the end of the starred list) or unstars it.
+    pub fn set_starred(&mut self, id: &str, on: bool) -> Option<&Clip> {
+        let c = self.get(id)?;
+        if c.starred != on {
+            let mut order = self.star_order();
+            if on {
+                order.push(id.to_string());
+            } else {
+                order.retain(|x| x != id);
+            }
+            self.renumber(&order);
+        }
+        self.get(id)
+    }
+
+    /// Moves a starred clip to position `to` (0 = first) in the starred list.
+    pub fn move_starred(&mut self, id: &str, to: usize) -> Result<(), &'static str> {
+        let mut order = self.star_order();
+        let from = order.iter().position(|x| x == id).ok_or("that clip isn't starred")?;
+        let item = order.remove(from);
+        order.insert(to.min(order.len()), item);
+        self.renumber(&order);
+        Ok(())
+    }
+
+    /// Changes a clip's label and, for a text clip, its text. Edited text is plain (the copied formatting no longer
+    /// matches it, so it's dropped). If the new text is the same as another clip's, the two become one: the edited
+    /// clip stays and takes the other's star if it had none.
+    pub fn edit(&mut self, id: &str, label: Option<&str>, text: Option<&str>) -> Result<&Clip, &'static str> {
+        let i = self.clips.iter().position(|c| c.id == id).ok_or("no clip with that id")?;
+        if let Some(t) = text {
+            if self.clips[i].kind != Kind::Text {
+                return Err("only text clips can be edited; images and files can have a label");
+            }
+            if t.trim().is_empty() {
+                return Err("the text can't be empty");
+            }
+            if t.len() > MAX_TEXT_BYTES {
+                return Err("that text is too long to keep");
+            }
+        }
+        if let Some(l) = label {
+            self.clips[i].label = l.trim().chars().take(MAX_LABEL_CHARS).collect();
+        }
+        if let Some(t) = text.filter(|t| *t != self.clips[i].text) {
+            let hash = fingerprint(Kind::Text, t.as_bytes());
+            let c = &mut self.clips[i];
+            c.text = t.to_string();
+            c.bytes = t.len();
+            c.hash = hash.clone();
+            c.rtf = None;
+            c.html = None;
+            c.edited = true;
+            if let Some(j) = self.clips.iter().position(|o| o.hash == hash && o.id != id) {
+                let mut order = self.star_order();
+                let other = self.clips.remove(j);
+                let me = self.clips.iter_mut().find(|c| c.id == id).expect("still there");
+                me.count = me.count.saturating_add(other.count);
+                if me.label.is_empty() {
+                    me.label = other.label.clone();
+                }
+                if other.starred && !me.starred {
+                    // take the other's place in the starred list
+                    if let Some(p) = order.iter().position(|x| *x == other.id) {
+                        order[p] = id.to_string();
+                    }
+                } else {
+                    order.retain(|x| *x != other.id);
+                }
+                self.renumber(&order);
+            }
+        }
+        Ok(self.get(id).expect("still there"))
+    }
+
+    /// A new text item typed in by hand (not copied): starred, at the end of the starred list. If the same text is
+    /// already in the history, that clip is starred and labelled instead.
+    pub fn add_item(&mut self, label: &str, text: &str, now: u64) -> Result<&Clip, &'static str> {
+        let mut c = text_clip(text.to_string(), now).ok_or(if text.trim().is_empty() {
+            "the text can't be empty"
+        } else {
+            "that text is too long to keep"
+        })?;
+        c.edited = true;
+        let id = match self.clips.iter().find(|o| o.hash == c.hash) {
+            Some(o) => o.id.clone(),
+            None => {
+                let id = c.id.clone();
+                self.clips.insert(0, c);
+                id
+            }
+        };
+        if !label.trim().is_empty() {
+            self.edit(&id, Some(label), None)?;
+        }
+        self.set_starred(&id, true);
+        Ok(self.get(&id).expect("just added"))
     }
 
     /// Removes one clip; returns it so its image files can be deleted.
     pub fn remove(&mut self, id: &str) -> Option<Clip> {
         let i = self.clips.iter().position(|c| c.id == id)?;
-        Some(self.clips.remove(i))
+        let c = self.clips.remove(i);
+        if c.starred {
+            let order = self.star_order();
+            self.renumber(&order);
+        }
+        Some(c)
     }
 
-    /// Clear history: removes every clip, or every unpinned one. Returns what was removed.
-    pub fn clear(&mut self, keep_pinned: bool) -> Vec<Clip> {
-        let (keep, gone) = std::mem::take(&mut self.clips).into_iter().partition(|c| keep_pinned && c.pinned);
+    /// Clear history: removes every clip, or every unstarred one. Returns what was removed.
+    pub fn clear(&mut self, keep_starred: bool) -> Vec<Clip> {
+        let (keep, gone) = std::mem::take(&mut self.clips).into_iter().partition(|c| keep_starred && c.starred);
         self.clips = keep;
         gone
     }
 
-    /// Drops what's past its kind's time limit and the oldest unpinned clips beyond `max_items`. Pinned clips stay.
+    /// Drops what's past its kind's time limit and the oldest unstarred clips beyond `max_items`. Starred clips stay.
     /// Returns what was dropped.
     pub fn prune(&mut self, now: u64, s: &Settings) -> Vec<Clip> {
         let mut kept = Vec::with_capacity(self.clips.len());
         let mut gone = Vec::new();
-        let mut unpinned = 0usize;
+        let mut unstarred = 0usize;
         for c in std::mem::take(&mut self.clips) {
-            if c.pinned {
+            if c.starred {
                 kept.push(c);
                 continue;
             }
             let expired = s.keep_ms(c.kind).is_some_and(|ms| now.saturating_sub(c.used) > ms);
-            if expired || unpinned >= s.max_items.max(1) {
+            if expired || unstarred >= s.max_items.max(1) {
                 gone.push(c);
             } else {
-                unpinned += 1;
+                unstarred += 1;
                 kept.push(c);
             }
         }
@@ -188,7 +318,18 @@ impl History {
         gone
     }
 
-    /// Clips matching every word of `query` (case-insensitive, in the text, file paths or source app), newest
+    /// Old histories (0.1) have starred clips with no order: give them one, in list order.
+    pub fn fix_star_order(&mut self) {
+        if self.clips.iter().any(|c| c.starred && c.star == 0) {
+            let mut v: Vec<(u32, usize, String)> =
+                self.clips.iter().enumerate().filter(|(_, c)| c.starred).map(|(i, c)| (if c.star == 0 { u32::MAX } else { c.star }, i, c.id.clone())).collect();
+            v.sort();
+            let order: Vec<String> = v.into_iter().map(|x| x.2).collect();
+            self.renumber(&order);
+        }
+    }
+
+    /// Clips matching every word of `query` (case-insensitive, in the label, text, file paths or source app), newest
     /// first. An empty query matches everything. `kind` narrows to one kind.
     pub fn search(&self, query: &str, kind: Option<Kind>, limit: usize) -> Vec<&Clip> {
         let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
@@ -199,7 +340,7 @@ impl History {
                 if words.is_empty() {
                     return true;
                 }
-                let hay = format!("{}\n{}", c.text, c.source_name.as_deref().unwrap_or("")).to_lowercase();
+                let hay = format!("{}\n{}\n{}", c.label, c.text, c.source_name.as_deref().unwrap_or("")).to_lowercase();
                 words.iter().all(|w| hay.contains(w))
             })
             .take(limit)
@@ -297,7 +438,10 @@ pub fn text_clip(text: String, now: u64) -> Option<Clip> {
         source_name: None,
         created: now,
         used: now,
-        pinned: false,
+        starred: false,
+        star: 0,
+        label: String::new(),
+        edited: false,
         count: 1,
     })
 }
@@ -359,11 +503,11 @@ mod tests {
         h.add(t("one", 1));
         h.add(t("two", 2));
         let first = h.clips[1].id.clone();
-        h.set_pinned(&first, true);
+        h.set_starred(&first, true);
         assert!(matches!(h.add(t("one", 3)), Added::Again));
         assert_eq!(h.clips[0].id, first);
         assert_eq!(h.clips.len(), 2);
-        assert_eq!((h.clips[0].text.as_str(), h.clips[0].count, h.clips[0].used, h.clips[0].pinned), ("one", 2, 3, true));
+        assert_eq!((h.clips[0].text.as_str(), h.clips[0].count, h.clips[0].used, h.clips[0].starred), ("one", 2, 3, true));
     }
 
     #[test]
@@ -389,7 +533,7 @@ mod tests {
         let mut old = t("old", now - 31 * DAY);
         old.used = now - 31 * DAY;
         let mut pinned_old = t("pinned old", now - 365 * DAY);
-        pinned_old.pinned = true;
+        pinned_old.starred = true;
         let mut img = t("pretend image", now - 8 * DAY);
         img.kind = Kind::Image;
         h.clips = vec![t("c", now), t("b", now - DAY), t("a", now - 2 * DAY), old, pinned_old, img];
@@ -409,7 +553,7 @@ mod tests {
     #[test]
     fn clear_can_keep_pins() {
         let mut h = History { clips: vec![t("a", 1), t("b", 2)] };
-        h.clips[1].pinned = true;
+        h.clips[1].starred = true;
         assert_eq!(h.clear(true).len(), 1);
         assert_eq!(h.clips[0].text, "b");
         assert_eq!(h.clear(false).len(), 1);
@@ -471,8 +615,119 @@ mod tests {
     #[test]
     fn old_saved_history_without_new_fields_loads() {
         let h: History = serde_json::from_str(r#"{"clips":[{"id":"a","kind":"text","text":"hi","hash":"x","created":1,"used":1}]}"#).unwrap();
-        assert_eq!((h.clips[0].count, h.clips[0].pinned), (1, false));
+        assert_eq!((h.clips[0].count, h.clips[0].starred), (1, false));
+        // 0.1 saved stars as "pinned" with no order
+        let mut old: History = serde_json::from_str(r#"{"clips":[
+            {"id":"a","kind":"text","text":"a","hash":"1","created":1,"used":1,"pinned":true},
+            {"id":"b","kind":"text","text":"b","hash":"2","created":1,"used":1},
+            {"id":"c","kind":"text","text":"c","hash":"3","created":1,"used":1,"pinned":true}]}"#).unwrap();
+        old.fix_star_order();
+        let order: Vec<&str> = old.starred().iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(order, ["a", "c"]);
         let s: Settings = serde_json::from_str(r#"{"paused":true}"#).unwrap();
         assert_eq!((s.paused, s.max_items), (true, 500));
+    }
+
+    fn ids(v: Vec<&Clip>) -> Vec<String> {
+        v.iter().map(|c| c.text.clone()).collect()
+    }
+
+    #[test]
+    fn starred_list_keeps_its_own_order() {
+        let mut h = History::default();
+        for (i, w) in ["a", "b", "c", "d"].iter().enumerate() {
+            h.add(t(w, i as u64));
+        }
+        let id = |h: &History, w: &str| h.clips.iter().find(|c| c.text == w).unwrap().id.clone();
+        for w in ["c", "a", "d"] {
+            let i = id(&h, w);
+            h.set_starred(&i, true);
+        }
+        assert_eq!(ids(h.starred()), ["c", "a", "d"]);
+        // copying or pasting moves a clip up the history, not the starred list
+        let a = id(&h, "a");
+        h.touch(&a, 99);
+        assert_eq!(ids(h.starred()), ["c", "a", "d"]);
+        let d = id(&h, "d");
+        h.move_starred(&d, 0).unwrap();
+        assert_eq!(ids(h.starred()), ["d", "c", "a"]);
+        h.move_starred(&d, 99).unwrap();
+        assert_eq!(ids(h.starred()), ["c", "a", "d"]);
+        let c = id(&h, "c");
+        h.set_starred(&c, false);
+        assert_eq!(ids(h.starred()), ["a", "d"]);
+        assert_eq!(h.starred().iter().map(|c| c.star).collect::<Vec<_>>(), [1, 2]);
+        h.remove(&a);
+        assert_eq!(h.starred()[0].star, 1);
+        let b = id(&h, "b");
+        assert!(h.move_starred(&b, 0).is_err());
+    }
+
+    #[test]
+    fn editing_changes_text_and_label_and_drops_formatting() {
+        let mut h = History::default();
+        let mut c = t("Hello wrold", 1);
+        c.html = Some("<b>Hello wrold</b>".into());
+        h.add(c);
+        let id = h.clips[0].id.clone();
+        let e = h.edit(&id, Some("  Greeting  "), Some("Hello world")).unwrap();
+        assert_eq!((e.label.as_str(), e.text.as_str(), e.html.is_none(), e.edited, e.bytes), ("Greeting", "Hello world", true, true, 11));
+        assert_eq!(h.clips[0].hash, fingerprint(Kind::Text, b"Hello world"));
+        // copying the edited text again finds it
+        assert!(matches!(h.add(t("Hello world", 2)), Added::Again));
+        assert_eq!(h.clips.len(), 1);
+        // label only; empty text refused
+        h.edit(&id, Some(""), None).unwrap();
+        assert_eq!(h.clips[0].label, "");
+        assert!(h.edit(&id, None, Some("   ")).is_err());
+        assert!(h.edit("nope", Some("x"), None).is_err());
+        assert_eq!(h.search("greeting", None, 5).len(), 0);
+        h.edit(&id, Some("Greeting"), None).unwrap();
+        assert_eq!(h.search("greeting", None, 5).len(), 1);
+    }
+
+    #[test]
+    fn images_and_files_take_a_label_but_not_new_text() {
+        let mut h = History::default();
+        h.add(files_clip(vec!["/tmp/a".into()], 1).unwrap());
+        let id = h.clips[0].id.clone();
+        assert!(h.edit(&id, Some("Report"), Some("/tmp/b")).is_err());
+        assert_eq!(h.clips[0].label, "");
+        h.edit(&id, Some("Report"), None).unwrap();
+        assert_eq!(h.clips[0].label, "Report");
+    }
+
+    #[test]
+    fn editing_into_another_clips_text_merges_them() {
+        let mut h = History::default();
+        h.add(t("same", 1));
+        h.add(t("typo", 2));
+        let same = h.clips[1].id.clone();
+        let typo = h.clips[0].id.clone();
+        h.set_starred(&same, true);
+        h.edit(&same, Some("Keep"), None).unwrap();
+        h.edit(&typo, None, Some("same")).unwrap();
+        assert_eq!(h.clips.len(), 1);
+        let c = &h.clips[0];
+        assert_eq!((c.id.as_str(), c.starred, c.star, c.label.as_str(), c.count), (typo.as_str(), true, 1, "Keep", 2));
+    }
+
+    #[test]
+    fn new_items_are_starred_at_the_end() {
+        let mut h = History::default();
+        h.add(t("copied", 1));
+        let first = h.clips[0].id.clone();
+        h.set_starred(&first, true);
+        let n = h.add_item("Address", "1 Main St", 5).unwrap().id.clone();
+        assert_eq!(ids(h.starred()), ["copied", "1 Main St"]);
+        let c = h.get(&n).unwrap();
+        assert_eq!((c.label.as_str(), c.edited, c.source.is_none()), ("Address", true, true));
+        // the same text again stars and labels the clip already there
+        h.add(t("phone 555", 6));
+        let again = h.add_item("Phone", "phone 555", 7).unwrap().id.clone();
+        assert_eq!(h.clips.len(), 3);
+        assert_eq!(h.get(&again).unwrap().label, "Phone");
+        assert_eq!(ids(h.starred()), ["copied", "1 Main St", "phone 555"]);
+        assert!(h.add_item("x", "  ", 8).is_err());
     }
 }

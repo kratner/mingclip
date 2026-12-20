@@ -1,5 +1,7 @@
 // Renders the built panel (dist/) in headless Chromium with a mock Tauri bridge and sample clips, and saves
-// screenshots of the list, light and dark, and Settings. For checking the UI without opening the app.
+// screenshots of History and Starred (light and dark), search, the editor and Settings. The mock keeps the commands the
+// panel sends (window.__calls) and applies star / edit / add_item / move_star to its own copy of the clips (kept in
+// sessionStorage, shown after a reload), so the flows are checked too. For checking the UI without opening the app.
 //   npm run build && node scripts/panel-shot.mjs [outdir]      (playwright from ~/Projects/mingchat/node_modules)
 import { createServer } from 'node:http';
 import { readFileSync, existsSync, mkdirSync } from 'node:fs';
@@ -24,7 +26,7 @@ const server = createServer((req, res) => {
 const url = `http://127.0.0.1:${server.address().port}/`;
 
 const now = Date.now();
-const clip = (o) => ({ files: [], bytes: 20, count: 1, pinned: false, created: now, used: now, source_name: 'Safari', ...o });
+const clip = (o) => ({ files: [], bytes: 20, count: 1, starred: false, star: 0, label: '', edited: false, created: now, used: now, source_name: 'Safari', ...o });
 const snap = {
   version: '0.1.0', hotkey: '⌃⌥V', can_paste: false, skipped: null, media: '/media',
   settings: { paused: false, keep_text_days: 30, keep_image_days: 7, keep_files_days: 30, max_items: 500, ignore_apps: [] },
@@ -34,33 +36,105 @@ const snap = {
     clip({ id: '3', kind: 'image', text: '', thumb: 'x.png', width: 1024, height: 1024, source_name: 'Preview', used: now - 40 * 60e3 }),
     clip({ id: '4', kind: 'files', text: '/Users/k/Desktop/invoice-1042.pdf\n/Users/k/Desktop/receipt.png', files: ['/Users/k/Desktop/invoice-1042.pdf', '/Users/k/Desktop/receipt.png'], source_name: 'Finder', used: now - 3 * 3600e3 }),
     clip({ id: '5', kind: 'text', text: 'git -C ~/Projects/planning pull', source_name: 'Terminal', used: now - 26 * 3600e3, count: 4 }),
-    clip({ id: '6', kind: 'text', text: '24401', pinned: true, source_name: 'Notes', used: now - 9 * 86400e3 }),
-    clip({ id: '7', kind: 'text', text: 'Keith Ratner · Four Ounces', pinned: true, source_name: 'Notes', used: now - 12 * 86400e3 }),
+    clip({ id: '6', kind: 'text', text: '24401', starred: true, star: 2, label: 'Zip code', source_name: 'Notes', used: now - 9 * 86400e3 }),
+    clip({ id: '7', kind: 'text', text: 'Keith Ratner · Four Ounces', starred: true, star: 1, label: 'Signature', edited: true, source_name: 'Notes', used: now - 12 * 86400e3 }),
+    clip({ id: '8', kind: 'text', text: 'Thanks, talk soon!', starred: true, star: 3, source_name: 'Messages', used: now - 15 * 86400e3 }),
   ],
 };
 
-const mock = `window.__TAURI_INTERNALS__ = {
-  invoke: async (cmd, args) => cmd === 'snapshot' ? ${JSON.stringify(snap)} : (cmd.startsWith('plugin:event') ? 1 : null),
+const mock = `
+const S0 = ${JSON.stringify(snap)};
+const load = () => JSON.parse(sessionStorage.getItem('snap') || JSON.stringify(S0));
+const keep = (s) => sessionStorage.setItem('snap', JSON.stringify(s));
+window.__calls = JSON.parse(sessionStorage.getItem('calls') || '[]');
+const order = (s) => s.clips.filter((c) => c.starred).sort((a, b) => a.star - b.star);
+const renumber = (ids, s) => s.clips.forEach((c) => { const i = ids.indexOf(c.id); c.star = i + 1; c.starred = i >= 0; });
+window.__TAURI_INTERNALS__ = {
+  invoke: async (cmd, a) => {
+    if (cmd.startsWith('plugin:event')) return 1;
+    const s = load();
+    if (cmd === 'snapshot') return s;
+    window.__calls.push([cmd, a]); sessionStorage.setItem('calls', JSON.stringify(window.__calls));
+    const c = a && a.id && s.clips.find((x) => x.id === a.id);
+    const ids = order(s).map((x) => x.id);
+    if (cmd === 'star') { if (a.starred) ids.push(a.id); else ids.splice(ids.indexOf(a.id), 1); renumber(ids, s); }
+    if (cmd === 'move_star') { ids.splice(ids.indexOf(a.id), 1); ids.splice(a.position - 1, 0, a.id); renumber(ids, s); }
+    if (cmd === 'edit') { if (a.label != null) c.label = a.label.trim(); if (a.text != null) { c.text = a.text; c.edited = true; c.html = null; } }
+    if (cmd === 'add_item') { const n = { ...S0.clips[0], id: 'n' + Date.now(), text: a.text, label: a.label.trim(), edited: true, source_name: null }; s.clips.unshift(n); ids.push(n.id); renumber(ids, s); }
+    keep(s);
+    return cmd === 'edit' || cmd === 'add_item' ? 'x' : null;
+  },
   transformCallback: () => 1, unregisterCallback: () => {},
   convertFileSrc: (p) => p,
 }; window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };`;
 
 const browser = await chromium.launch();
+const fail = (m) => { console.error('FAIL:', m); process.exitCode = 1; };
+const texts = (page, sel) => page.$$eval(sel, (els) => els.map((e) => e.textContent));
 for (const scheme of ['light', 'dark']) {
   const page = await browser.newPage({ viewport: { width: 380, height: 540 }, deviceScaleFactor: 2, colorScheme: scheme });
-  page.on('pageerror', (e) => console.error('page error:', e.message));
+  page.on('pageerror', (e) => fail('page error: ' + e.message));
   await page.addInitScript(mock);
   await page.goto(url);
   await page.waitForSelector('.row');
   await page.keyboard.press('ArrowDown');
-  await page.screenshot({ path: path.join(out, `list-${scheme}.png`) });
+  await page.screenshot({ path: path.join(out, `history-${scheme}.png`) });
+  await page.keyboard.press('Tab');
+  await page.waitForSelector('.row .grip');
+  await page.screenshot({ path: path.join(out, `starred-${scheme}.png`) });
   if (scheme === 'light') {
-    await page.fill('.search', 'invoice');
+    const labels = await texts(page, '.row .label');
+    if (labels.join('|') !== 'Signature|Zip code') fail('starred order/labels: ' + labels);
+    // ⌥↓ moves the first starred clip down one
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Alt+ArrowDown');
+    let last = await page.evaluate(() => window.__calls.at(-1));
+    if (JSON.stringify(last) !== JSON.stringify(['move_star', { id: '7', position: 2 }])) fail('alt-down: ' + JSON.stringify(last));
+    // drag the third row to the top
+    await page.reload(); await page.waitForSelector('.row .grip');
+    await page.dragAndDrop('.row[data-i="2"]', '.row[data-i="0"]');
+    last = await page.evaluate(() => window.__calls.at(-1));
+    if (JSON.stringify(last) !== JSON.stringify(['move_star', { id: '8', position: 1 }])) fail('drag: ' + JSON.stringify(last));
+    await page.reload(); await page.waitForSelector('.row .grip');
+    const after = await texts(page, '.row .text');
+    if (after[0] !== 'Thanks, talk soon!') fail('after drag: ' + after);
+    // edit: ⌘E on the selected row, change label and text, ⌘↵ saves
+    await page.hover('.row[data-i="1"]');
+    await page.keyboard.press('Meta+e');
+    await page.waitForSelector('.editor');
+    await page.fill('.editor input', 'My zip');
+    await page.fill('.editor textarea', '24401-1234');
+    await page.screenshot({ path: path.join(out, 'edit.png') });
+    await page.keyboard.press('Meta+Enter');
+    last = await page.evaluate(() => window.__calls.at(-1));
+    if (last[0] !== 'edit' || last[1].label !== 'My zip' || last[1].text !== '24401-1234') fail('edit: ' + JSON.stringify(last));
+    // + New: text and label, Add
+    await page.click('.tabs .add');
+    await page.waitForSelector('.editor textarea');
+    await page.fill('.editor textarea', '1 Main St\nStaunton, VA 24401');
+    await page.fill('.editor input', 'Home address');
+    await page.screenshot({ path: path.join(out, 'new.png') });
+    await page.click('.btn.primary');
+    last = await page.evaluate(() => window.__calls.at(-1));
+    if (last[0] !== 'add_item' || last[1].label !== 'Home address') fail('add: ' + JSON.stringify(last));
+    await page.reload(); await page.waitForSelector('.row .grip');
+    const final = await texts(page, '.row .label');
+    if (final.join('|') !== 'My zip|Signature|Home address') fail('final starred: ' + final);
+    await page.screenshot({ path: path.join(out, 'starred-after.png') });
+    // an image takes a label only
+    await page.keyboard.press('Tab');
+    await page.fill('.search', 'preview');
+    await page.keyboard.press('Meta+e');
+    await page.waitForSelector('.editor');
+    if (await page.$('.editor textarea')) fail('image editor has a text box');
+    await page.keyboard.press('Escape');
+    await page.fill('.search', 'zip');
     await page.screenshot({ path: path.join(out, 'search.png') });
     await page.fill('.search', '');
     await page.click('header .icon');
     await page.screenshot({ path: path.join(out, 'settings.png') });
   }
+  await page.evaluate(() => sessionStorage.clear());
   await page.close();
 }
 await browser.close();

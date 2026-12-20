@@ -1,5 +1,6 @@
-// MingClip's panel: the clipboard history, searchable, with pinned clips on top. Rust (src-tauri/src/lib.rs) owns the
-// history; this renders a snapshot and calls commands. Keyboard first: type to search, ↑↓ to choose, ↵ to paste.
+// MingClip's panel: the clipboard history, searchable, and the Starred list (clips kept for frequent use, in an order
+// you set, each with an editable label and text). Rust (src-tauri/src/lib.rs) owns the history; this renders a snapshot
+// and calls commands. Keyboard first: type to search, ↑↓ to choose, ↵ to paste, Tab to switch lists.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -8,7 +9,8 @@ type Kind = "text" | "image" | "files";
 type Clip = {
   id: string; kind: Kind; text: string; files: string[]; image?: string | null; thumb?: string | null;
   width?: number | null; height?: number | null; bytes: number; source_name?: string | null;
-  created: number; used: number; pinned: boolean; count: number; rtf?: string | null; html?: string | null;
+  created: number; used: number; starred: boolean; star: number; label: string; edited: boolean; count: number;
+  rtf?: string | null; html?: string | null;
 };
 type Settings = {
   paused: boolean; keep_text_days: number; keep_image_days: number; keep_files_days: number;
@@ -18,7 +20,10 @@ type Snapshot = {
   clips: Clip[]; settings: Settings; media: string; version: string; hotkey: string; can_paste: boolean;
   skipped: string | null;
 };
-type View = "list" | "settings" | "about";
+type View = "list" | "edit" | "settings" | "about";
+type Tab = "history" | "starred";
+/// What the editor is editing: a clip by id, or a new item (id null).
+type Editing = { id: string | null };
 
 const KINDS: { id: Kind | "all"; label: string }[] = [
   { id: "all", label: "All" }, { id: "text", label: "Text" }, { id: "image", label: "Images" }, { id: "files", label: "Files" },
@@ -46,7 +51,7 @@ function baseName(p: string): string {
 
 function matches(c: Clip, words: string[]): boolean {
   if (!words.length) return true;
-  const hay = (c.text + "\n" + (c.source_name || "")).toLowerCase();
+  const hay = (c.label + "\n" + c.text + "\n" + (c.source_name || "")).toLowerCase();
   return words.every((w) => hay.indexOf(w) >= 0);
 }
 
@@ -56,6 +61,9 @@ export default function App() {
   const [kind, setKind] = useState<Kind | "all">("all");
   const [sel, setSel] = useState(0);
   const [view, setView] = useState<View>("list");
+  const [tab, setTabState] = useState<Tab>(() => (localStorage.getItem("mingclip.tab") === "starred" ? "starred" : "history"));
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [drag, setDrag] = useState<{ id: string; over: number } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -70,7 +78,7 @@ export default function App() {
       listen("clips:changed", refresh),
       listen("clips:shown", () => {
         refresh();
-        setView("list");
+        setView((v) => (v === "edit" ? v : "list"));
         setQuery("");
         setSel(0);
         setTimeout(() => search.current && search.current.focus(), 0);
@@ -86,13 +94,22 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Pinned first (in their own order), then the rest, newest first: the order the rows are drawn and navigated.
+  const setTab = useCallback((t: Tab) => {
+    setTabState(t);
+    localStorage.setItem("mingclip.tab", t);
+    setSel(0);
+  }, []);
+
+  // History: every clip, newest first. Starred: the starred clips in their own order.
+  const starredCount = snap ? snap.clips.filter((c) => c.starred).length : 0;
   const shown = useMemo(() => {
     if (!snap) return [] as Clip[];
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const all = snap.clips.filter((c) => (kind === "all" || c.kind === kind) && matches(c, words));
-    return all.filter((c) => c.pinned).concat(all.filter((c) => !c.pinned));
-  }, [snap, query, kind]);
+    return tab === "starred" ? all.filter((c) => c.starred).sort((a, b) => a.star - b.star) : all;
+  }, [snap, query, kind, tab]);
+  // Reordering only makes sense when the whole starred list is showing.
+  const canMove = tab === "starred" && !query && kind === "all";
 
   useEffect(() => { setSel((s) => Math.min(s, Math.max(0, shown.length - 1))); }, [shown.length]);
   useEffect(() => {
@@ -119,13 +136,30 @@ export default function App() {
     }
   }, []);
 
+  const openEditor = (id: string | null) => { setEditing({ id }); setView("edit"); };
+  const closeEditor = () => { setEditing(null); setView("list"); setTimeout(() => search.current && search.current.focus(), 0); };
+
+  // position is 1-based, in the whole starred list
+  const moveTo = (c: Clip, position: number) => {
+    if (position < 1 || position > starredCount || position === c.star) return;
+    act("move_star", { id: c.id, position });
+  };
+
   const onKey = (e: React.KeyboardEvent) => {
+    if (view === "edit") return; // the editor handles its own keys
     if (view !== "list") {
       if (e.key === "Escape") setView("list");
       return;
     }
     const cur = shown[sel];
     const mod = e.metaKey || e.ctrlKey;
+    if (e.key === "Tab") { e.preventDefault(); setTab(tab === "history" ? "starred" : "history"); return; }
+    if (e.altKey && canMove && cur && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      const to = cur.star + (e.key === "ArrowUp" ? -1 : 1);
+      if (to >= 1 && to <= starredCount) { moveTo(cur, to); setSel(to - 1); }
+      return;
+    }
     if (e.key === "ArrowDown") { e.preventDefault(); setSel((s) => Math.min(s + 1, shown.length - 1)); }
     else if (e.key === "ArrowUp") { e.preventDefault(); setSel((s) => Math.max(s - 1, 0)); }
     else if (e.key === "Enter") { e.preventDefault(); paste(cur, e.shiftKey); }
@@ -134,7 +168,11 @@ export default function App() {
       if (query) setQuery(""); else invoke("hide_panel");
     }
     else if (mod && /^[1-9]$/.test(e.key)) { e.preventDefault(); paste(shown[Number(e.key) - 1], e.shiftKey); }
-    else if (mod && e.key.toLowerCase() === "p" && cur) { e.preventDefault(); act("pin", { id: cur.id, pinned: !cur.pinned }); }
+    else if (mod && (e.key.toLowerCase() === "d" || e.key.toLowerCase() === "p") && cur) {
+      e.preventDefault(); act("star", { id: cur.id, starred: !cur.starred });
+    }
+    else if (mod && e.key.toLowerCase() === "e" && cur) { e.preventDefault(); openEditor(cur.id); }
+    else if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); openEditor(null); }
     else if (mod && e.key === "Backspace" && cur) { e.preventDefault(); act("delete", { id: cur.id }); }
     else if (mod && e.key.toLowerCase() === "c" && cur && !(window.getSelection() || "").toString()) {
       e.preventDefault(); act("copy", { id: cur.id, plain: e.shiftKey }, "Copied.");
@@ -155,6 +193,13 @@ export default function App() {
             />
             <button className="icon" title="Settings (⌘,)" onClick={() => setView("settings")} aria-label="Settings">⚙</button>
           </header>
+          <nav className="tabs">
+            <button className={tab === "history" ? "on" : ""} onClick={() => setTab("history")}>History</button>
+            <button className={tab === "starred" ? "on" : ""} onClick={() => setTab("starred")}>
+              ★ Starred{starredCount ? <span className="count">{starredCount}</span> : null}
+            </button>
+            <button className="add" title="New item (⌘N)" onClick={() => openEditor(null)}>+ New</button>
+          </nav>
           <nav className="kinds">
             {KINDS.map((k) => (
               <button key={k.id} className={kind === k.id ? "on" : ""} onClick={() => { setKind(k.id); setSel(0); }}>{k.label}</button>
@@ -164,34 +209,59 @@ export default function App() {
           <div className="list" ref={listRef}>
             {shown.length === 0 && (
               <p className="empty">
-                {snap.clips.length === 0 ? "Copy something and it shows up here." : "Nothing matches."}
+                {tab === "starred" && starredCount === 0
+                  ? "Star a clip (☆ or ⌘D) to keep it here for quick use, or add one with + New."
+                  : snap.clips.length === 0 ? "Copy something and it shows up here." : "Nothing matches."}
               </p>
             )}
-            {shown.map((c, i) => {
-              const firstOfRecent = !c.pinned && (i === 0 || shown[i - 1].pinned);
-              return (
-                <div key={c.id}>
-                  {c.pinned && i === 0 && <h2>Pinned</h2>}
-                  {firstOfRecent && shown.some((x) => x.pinned) && <h2>Recent</h2>}
-                  <Row
-                    clip={c} index={i} selected={i === sel} media={snap.media}
-                    onHover={() => setSel(i)}
-                    onPaste={(plain) => paste(c, plain)}
-                    onPin={() => act("pin", { id: c.id, pinned: !c.pinned })}
-                    onDelete={() => act("delete", { id: c.id })}
-                  />
-                </div>
-              );
-            })}
+            {shown.map((c, i) => (
+              <Row
+                key={c.id} clip={c} index={i} selected={i === sel} media={snap.media}
+                movable={canMove} dropBefore={!!drag && drag.over === i && drag.id !== c.id}
+                onHover={() => setSel(i)}
+                onPaste={(plain) => paste(c, plain)}
+                onStar={() => act("star", { id: c.id, starred: !c.starred })}
+                onEdit={() => openEditor(c.id)}
+                onDelete={() => act("delete", { id: c.id })}
+                onDragStart={() => setDrag({ id: c.id, over: i })}
+                onDragOver={() => drag && drag.over !== i && setDrag({ ...drag, over: i })}
+                onDrop={() => {
+                  const d = drag && snap.clips.find((x) => x.id === drag.id);
+                  setDrag(null);
+                  if (d) moveTo(d, i + 1);
+                }}
+                onDragEnd={() => setDrag(null)}
+              />
+            ))}
           </div>
           <footer>
             {toast ? <span className="toast">{toast}</span>
               : snap.skipped ? <span className="note">Last copy not kept: {snap.skipped}.</span>
               : !snap.can_paste ? (
                 <button className="link" onClick={() => act("ask_accessibility", {})}>Let MingClip paste for you…</button>
-              ) : <span className="keys">↵ paste · ⇧↵ plain text · ⌘P pin · ⌘⌫ delete</span>}
+              ) : <span className="keys">
+                {tab === "starred" && canMove ? "↵ paste · ⌘E edit · ⌥↑↓ move · Tab history" : "↵ paste · ⇧↵ plain · ⌘E edit · ⌘D star · Tab starred"}
+              </span>}
           </footer>
         </>
+      )}
+      {view === "edit" && editing && (
+        <Editor
+          key={editing.id || "new"} clip={editing.id ? snap.clips.find((c) => c.id === editing.id) : undefined}
+          media={snap.media} onDone={closeEditor}
+          onSave={async (label, text) => {
+            try {
+              if (editing.id) await invoke("edit", { id: editing.id, label, text });
+              else { await invoke("add_item", { label, text }); setTab("starred"); }
+              setToast(editing.id ? "Saved." : "Added to Starred.");
+              closeEditor();
+            } catch (e) {
+              setToast(String(e));
+            }
+          }}
+          onStar={(c) => act("star", { id: c.id, starred: !c.starred })}
+          toast={toast}
+        />
       )}
       {view === "settings" && <SettingsView snap={snap} onBack={() => setView("list")} act={act} />}
       {view === "about" && <About snap={snap} onBack={() => setView("list")} />}
@@ -200,8 +270,9 @@ export default function App() {
 }
 
 function Row(p: {
-  clip: Clip; index: number; selected: boolean; media: string;
-  onHover: () => void; onPaste: (plain: boolean) => void; onPin: () => void; onDelete: () => void;
+  clip: Clip; index: number; selected: boolean; media: string; movable: boolean; dropBefore: boolean;
+  onHover: () => void; onPaste: (plain: boolean) => void; onStar: () => void; onEdit: () => void; onDelete: () => void;
+  onDragStart: () => void; onDragOver: () => void; onDrop: () => void; onDragEnd: () => void;
 }) {
   const c = p.clip;
   let body: React.ReactNode;
@@ -211,28 +282,112 @@ function Row(p: {
     body = <img className="thumb" src={src} alt="" />;
     meta = `Image · ${c.width}×${c.height}`;
   } else if (c.kind === "files") {
-    body = <span className="text">{c.files.map(baseName).join(", ")}</span>;
+    body = <span className={"text" + (c.label ? " one" : "")}>{c.files.map(baseName).join(", ")}</span>;
     meta = c.files.length === 1 ? "File" : `${c.files.length} files`;
   } else {
-    body = <span className="text">{c.text.trim().slice(0, 400)}</span>;
+    body = <span className={"text" + (c.label ? " one" : "")}>{c.text.trim().slice(0, 400)}</span>;
     meta = c.text.length > 400 ? size(c.bytes) : `${c.text.length} characters`;
     if (c.rtf || c.html) meta += " · formatted";
+    if (c.edited) meta += " · edited";
   }
   const parts = [meta, c.source_name, ago(c.used)].filter(Boolean);
   if (c.count > 1) parts.push(`×${c.count}`);
   return (
     <div
-      className={"row" + (p.selected ? " sel" : "")} data-i={p.index}
-      onMouseMove={p.onHover} onClick={(e) => p.onPaste(e.shiftKey)}
-      title="Click to paste · ⇧-click to paste as plain text"
+      className={"row" + (p.selected ? " sel" : "") + (p.dropBefore ? " drop" : "")} data-i={p.index}
+      draggable={p.movable}
+      onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", c.id); p.onDragStart(); }}
+      onDragOver={(e) => { if (p.movable) { e.preventDefault(); p.onDragOver(); } }}
+      onDrop={(e) => { e.preventDefault(); p.onDrop(); }}
+      onDragEnd={p.onDragEnd}
+      onMouseMove={p.onHover} onClick={(e) => p.onPaste(e.shiftKey)} onDoubleClick={(e) => { e.preventDefault(); }}
+      title={p.movable ? "Click to paste · drag to reorder" : "Click to paste · ⇧-click to paste as plain text"}
     >
-      <div className="body">{body}<span className="meta">{parts.join(" · ")}</span></div>
+      {p.movable && <span className="grip" aria-hidden>⋮⋮</span>}
+      <div className="body">
+        {c.label && <span className="label">{c.label}</span>}
+        {body}
+        <span className="meta">{parts.join(" · ")}</span>
+      </div>
       <div className="actions">
         {p.index < 9 && <span className="num">⌘{p.index + 1}</span>}
-        <button className={"icon" + (c.pinned ? " pinned" : "")} title={c.pinned ? "Unpin (⌘P)" : "Pin (⌘P)"}
-          onClick={(e) => { e.stopPropagation(); p.onPin(); }}>{c.pinned ? "★" : "☆"}</button>
-        <button className="icon" title="Delete (⌘⌫)" onClick={(e) => { e.stopPropagation(); p.onDelete(); }}>×</button>
+        <button className="icon" title="Edit label and text (⌘E)" aria-label="Edit"
+          onClick={(e) => { e.stopPropagation(); p.onEdit(); }}>✎</button>
+        <button className={"icon" + (c.starred ? " starred" : "")} title={c.starred ? "Unstar (⌘D)" : "Star (⌘D)"}
+          aria-label={c.starred ? "Unstar" : "Star"}
+          onClick={(e) => { e.stopPropagation(); p.onStar(); }}>{c.starred ? "★" : "☆"}</button>
+        <button className="icon" title="Delete (⌘⌫)" aria-label="Delete" onClick={(e) => { e.stopPropagation(); p.onDelete(); }}>×</button>
       </div>
+    </div>
+  );
+}
+
+/// Edits a clip's label and (for text) its text, or makes a new starred item. ⌘↵ saves, Esc cancels.
+function Editor(p: {
+  clip: Clip | undefined; media: string; toast: string | null;
+  onSave: (label: string, text: string | null) => void; onDone: () => void; onStar: (c: Clip) => void;
+}) {
+  const c = p.clip;
+  const isNew = !c;
+  const textEditable = isNew || (c && c.kind === "text");
+  const [label, setLabel] = useState(c ? c.label : "");
+  const [text, setText] = useState(c ? c.text : "");
+  const first = useRef<HTMLInputElement>(null);
+  const area = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    // a new item starts in the text; an existing clip starts in its label
+    const el = isNew ? area.current : first.current;
+    if (el) { el.focus(); if (!isNew && first.current) first.current.select(); }
+  }, [isNew]);
+  const changed = c ? label.trim() !== c.label || (textEditable && text !== c.text) : text.trim() !== "";
+  const save = () => {
+    if (textEditable && !text.trim()) return;
+    p.onSave(label, textEditable && (!c || text !== c.text) ? text : null);
+  };
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); p.onDone(); }
+    else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); }
+  };
+  let preview: React.ReactNode = null;
+  if (c && c.kind === "image") preview = <img className="preview" src={c.image ? convertFileSrc(`${p.media}/${c.image}`) : ""} alt="" />;
+  if (c && c.kind === "files") preview = <pre className="preview">{c.files.join("\n")}</pre>;
+  return (
+    <div className="page editor" onKeyDown={onKey}>
+      <header>
+        <button className="link" onClick={p.onDone}>← Back</button>
+        <h1>{isNew ? "New starred item" : "Edit clip"}</h1>
+        {c && (
+          <button className={"icon star" + (c.starred ? " starred" : "")} onClick={() => p.onStar(c)}
+            title={c.starred ? "Unstar" : "Star"}>{c.starred ? "★" : "☆"}</button>
+        )}
+      </header>
+      <label className="block">
+        <span>Label</span>
+        <input ref={first} value={label} onChange={(e) => setLabel(e.target.value)} maxLength={200}
+          placeholder="A name, e.g. Home address" spellCheck={false} />
+      </label>
+      {textEditable ? (
+        <label className="block grow">
+          <span>Text</span>
+          <textarea ref={area} value={text} onChange={(e) => setText(e.target.value)} spellCheck={false}
+            placeholder="What gets pasted" />
+          {c && (c.rtf || c.html) && text !== c.text && <span className="hint">Saving drops the copied formatting.</span>}
+        </label>
+      ) : (
+        <div className="block grow">
+          <span>{c && c.kind === "image" ? "Image" : "Files"}</span>
+          {preview}
+          <span className="hint">Images and files take a label; their content can't be edited.</span>
+        </div>
+      )}
+      <footer>
+        {p.toast ? <span className="toast">{p.toast}</span> : <span className="keys">⌘↵ save · Esc cancel</span>}
+        <span className="spacer" />
+        <button className="btn" onClick={p.onDone}>Cancel</button>
+        <button className="btn primary" disabled={!changed || (textEditable && !text.trim())} onClick={save}>
+          {isNew ? "Add" : "Save"}
+        </button>
+      </footer>
     </div>
   );
 }
@@ -269,7 +424,7 @@ function SettingsView(p: { snap: Snapshot; onBack: () => void; act: (c: string, 
           {[100, 250, 500, 1000, 2000].map((n) => <option key={n} value={n}>{n} clips</option>)}
         </select>
       </label>
-      <p className="hint">Pinned clips are kept until you unpin them.</p>
+      <p className="hint">Starred clips are kept until you unstar them.</p>
       <h2>Never keep copies from</h2>
       <p className="hint">
         Password managers (1Password, Bitwarden, Keychain, Passwords, KeePassXC, LastPass, Dashlane and others) and
@@ -280,9 +435,9 @@ function SettingsView(p: { snap: Snapshot; onBack: () => void; act: (c: string, 
         onBlur={() => save({ ...s, ignore_apps: apps.split(/\s+/).filter(Boolean) })} />
       <h2>History</h2>
       <div className="buttons">
-        <button onClick={() => p.act("clear", { keep_pinned: true }, "History cleared. Pinned clips kept.")}>Clear history</button>
+        <button onClick={() => p.act("clear", { keep_starred: true }, "History cleared. Starred clips kept.")}>Clear history</button>
         {confirm
-          ? <button className="danger" onClick={() => { setConfirm(false); p.act("clear", { keep_pinned: false }, "Everything cleared."); }}>Really clear pinned too</button>
+          ? <button className="danger" onClick={() => { setConfirm(false); p.act("clear", { keep_starred: false }, "Everything cleared."); }}>Really clear starred too</button>
           : <button onClick={() => setConfirm(true)}>Clear everything…</button>}
       </div>
     </div>
@@ -295,7 +450,9 @@ function About(p: { snap: Snapshot; onBack: () => void }) {
       <header><button className="link" onClick={p.onBack}>← Back</button><h1>About MingClip</h1></header>
       <p><strong>MingClip {p.snap.version}</strong> by Four Ounces. Free, MIT licence.</p>
       <p>Clipboard history from the menu bar. Open it with <kbd>{p.snap.hotkey}</kbd>, type to search, press ↵ to paste
-        or ⇧↵ to paste as plain text. ⌘P pins a clip so it stays.</p>
+        or ⇧↵ to paste as plain text.</p>
+      <p>Star what you use often (⌘D): it goes on the Starred list (Tab), kept until you unstar it, in the order you
+        drag it to (or ⌥↑↓). ⌘E edits a clip's label and text; + New (⌘N) adds an item you type in.</p>
       <p>Your history stays on this computer. Copies from password managers, and anything marked concealed or
         transient, are never kept.</p>
       <p className="hint">fourounces.live</p>
