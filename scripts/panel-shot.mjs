@@ -153,7 +153,15 @@ for (const scheme of ['light', 'dark']) {
     if (final.join('|') !== 'My zip|Signature|Home address') fail('final starred: ' + final);
     await page.screenshot({ path: path.join(out, 'starred-after.png') });
     // an image takes a label only
+    // ⌃Tab / ⌃⇧Tab cycle the kinds, wrapping both ways
     await page.keyboard.press('Tab');
+    const listTab = await page.textContent('.tabs button.on');
+    const seen = [];
+    for (const k of ['Control+Tab', 'Control+Tab', 'Control+Tab', 'Control+Tab', 'Control+Shift+Tab', 'Control+Shift+Tab'])
+      { await page.keyboard.press(k); seen.push(await page.evaluate(() => [...document.querySelectorAll('button.on')].map((b) => b.textContent).find((t) => ['All', 'Text', 'Images', 'Files'].includes(t)))); }
+    if (seen.join('|') !== 'Text|Images|Files|All|Files|Images') fail('ctrl-tab kinds: ' + seen);
+    if ((await page.textContent('.tabs button.on')) !== listTab) fail('ctrl-tab also switched History/Starred');
+    for (let k = 0; k < 2; k++) await page.keyboard.press('Control+Tab');   // back to All
     await page.fill('.search', 'preview');
     await page.keyboard.press('Meta+e');
     await page.waitForSelector('.editor');

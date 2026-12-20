@@ -6,7 +6,7 @@ licence.
 
 - **⌃⌥V** opens the panel (change it in Settings → Hotkey). Type to search; ↑↓ to choose.
 - **↵** pastes into the app you were in. **⇧↵** pastes as plain text. **⌘1–9** pastes the first nine.
-- **⌘D** stars a clip: it goes on the **Starred** list (**Tab** switches History ↔ Starred), your list of things
+- **⌘D** stars a clip: it goes on the **Starred** list (**Tab** switches History ↔ Starred; **⌃Tab** / **⌃⇧Tab** step through All, Text, Images, Files), your list of things
   used often, kept until you unstar it. Drag rows (or **⌥↑↓**) to put the list in your order; ⌘1–9 then paste its
   first nine.
 - **⌘E** edits a clip: its label (a name shown above it, and searched) and, for text, the text itself. Edited text

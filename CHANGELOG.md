@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 (2026-12-20)
+
+- **⌃Tab / ⌃⇧Tab** step forwards and backwards through All, Text, Images and Files, wrapping round. Tab still switches
+  History ↔ Starred.
+
 ## 0.3.0 (2026-12-20)
 
 - **The hotkey is a setting.** Settings → Hotkey → Change, then press the new keys (hold ⌃, ⌥ or ⌘ with a key); Esc

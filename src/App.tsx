@@ -212,6 +212,14 @@ export default function App() {
     }
     const cur = shown[sel];
     const mod = e.metaKey || e.ctrlKey;
+    if (e.key === "Tab" && e.ctrlKey) {
+      // ⌃Tab / ⌃⇧Tab: next / previous kind (All, Text, Images, Files), wrapping round
+      e.preventDefault();
+      const i = KINDS.findIndex((k) => k.id === kind);
+      setKind(KINDS[(i + (e.shiftKey ? KINDS.length - 1 : 1)) % KINDS.length].id);
+      setSel(0);
+      return;
+    }
     if (e.key === "Tab") { e.preventDefault(); setTab(tab === "history" ? "starred" : "history"); return; }
     if (e.altKey && canMove && cur && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
@@ -578,7 +586,7 @@ function About(p: { snap: Snapshot; onBack: () => void }) {
       <p>Clipboard history from the menu bar. Open it with <kbd>{p.snap.hotkey}</kbd>, type to search, press ↵ to paste
         or ⇧↵ to paste as plain text.</p>
       <p>Star what you use often (⌘D): it goes on the Starred list (Tab), kept until you unstar it, in the order you
-        drag it to (or ⌥↑↓). ⌘E edits a clip's label and text; + New (⌘N) adds an item you type in.</p>
+        drag it to (or ⌥↑↓). ⌃Tab and ⌃⇧Tab step through All, Text, Images and Files. ⌘E edits a clip's label and text; + New (⌘N) adds an item you type in.</p>
       <p>Your history stays on this computer. Copies from password managers, and anything marked concealed or
         transient, are never kept.</p>
       <p className="hint">fourounces.live</p>
