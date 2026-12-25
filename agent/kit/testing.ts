@@ -1,8 +1,9 @@
-/* four-ounces-agent kit v0.1.2 · kit/testing.ts
+/* four-ounces-agent kit v0.1.3 · kit/testing.ts
    Test harness: starts an app's MCP server over stdio exactly as an MCP client does, so a test can list its tools and
    call them. Use with node:test. Vendored copy: edit it in kratner/four-ounces-agent. */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { fileURLToPath } from 'node:url';
 
 export interface McpHarness {
   client: Client;
@@ -15,7 +16,8 @@ export interface McpHarness {
 
 /** Starts `node <mcpPath>` with the given environment added to this process's. */
 export async function startMcp(mcpPath: string | URL, env: Record<string, string> = {}): Promise<McpHarness> {
-  const path = mcpPath instanceof URL ? mcpPath.pathname : mcpPath;
+  // fileURLToPath, not .pathname: on Windows .pathname is "/C:/...", which node can't open.
+  const path = mcpPath instanceof URL ? fileURLToPath(mcpPath) : mcpPath;
   const client = new Client({ name: 'four-ounces-agent-test', version: '1' });
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: ['--no-warnings', path],

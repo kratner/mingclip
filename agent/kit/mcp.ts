@@ -1,4 +1,4 @@
-/* four-ounces-agent kit v0.1.2 · kit/mcp.ts
+/* four-ounces-agent kit v0.1.3 · kit/mcp.ts
    Serves the tool registry as an MCP server over stdio (how Claude Code and other MCP clients start it).
    Each tool's result is returned as JSON text; an error comes back as a tool error with its message, not a crash.
    Vendored copy: edit it in kratner/four-ounces-agent. */

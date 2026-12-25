@@ -1,4 +1,4 @@
-/* four-ounces-agent kit v0.1.2 · kit/cli.ts
+/* four-ounces-agent kit v0.1.3 · kit/cli.ts
    Builds a command line from the tool registry: `<bin> <tool> [positional] [--flags]`, `--json` on every command,
    help and per-command usage generated from the schemas. Vendored copy: edit it in kratner/four-ounces-agent. */
 import { z } from 'zod';

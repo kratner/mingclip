@@ -1,4 +1,4 @@
-/* four-ounces-agent kit v0.1.2 · kit/tool.ts
+/* four-ounces-agent kit v0.1.3 · kit/tool.ts
    The tool registry: describe each thing an agent may do once, and the kit builds both the CLI command and the MCP tool
    from it, so the two can't drift apart. Vendored copy: edit it in kratner/four-ounces-agent, then run bin/vendor. */
 import type { z } from 'zod';
