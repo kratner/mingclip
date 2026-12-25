@@ -11,7 +11,10 @@ import { startMcp } from '../kit/testing.ts';
 import { TOOLS } from '../tools.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'mingclip-'));
-const sock = join(dir, 'agent.sock');
+// Windows can't listen on a socket file in a temp folder (EACCES); node's named pipes take the same net API.
+const pipe = (name: string) => process.platform === 'win32'
+  ? `\\\\.\\pipe\\mingclip-test-${process.pid}-${name}` : join(dir, `${name}.sock`);
+const sock = pipe('agent');
 process.env.MINGCLIP_SOCKET = sock;
 const seen: any[] = [];
 const clip = { id: 'a1', kind: 'text', text: 'hello world', files: [], source: 'Safari', copied: Date.now(), starred: false, star: 0, label: '' };
@@ -37,7 +40,7 @@ before(async () => {
       }
     });
   });
-  await new Promise<void>((r) => server.listen(sock, r));
+  await new Promise<void>((r, j) => { server.once('error', j); server.listen(sock, r); });
 });
 after(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -69,7 +72,7 @@ test('MCP: tools are listed with the right read-only flags and answer', async ()
 
 test('a clear message when MingClip is not running', async () => {
   const old = process.env.MINGCLIP_SOCKET;
-  process.env.MINGCLIP_SOCKET = join(dir, 'nothing.sock');
+  process.env.MINGCLIP_SOCKET = pipe('nothing');
   try { await assert.rejects(runCommand(cli, ['status']), /MingClip is not running/); }
   finally { process.env.MINGCLIP_SOCKET = old; }
 });
